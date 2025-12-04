@@ -1,0 +1,63 @@
+export interface ParsedEmail {
+    messageId: string;
+    from: string;
+    to: string;
+    cc?: string;
+    bcc?: string;
+    subject: string;
+    htmlBody?: string;
+    textBody?: string;
+    rawEmail: string;
+    size: number;
+    headers: EmailHeader[];
+    attachments: EmailAttachment[];
+}
+
+export interface EmailHeader {
+    key: string;
+    value: string;
+}
+
+export interface EmailAttachment {
+    filename: string;
+    contentType: string;
+    size: number;
+    content: Buffer;
+}
+
+export interface StoredEmail {
+    id?: number;
+    inbox_id: number;
+    message_id: string;
+    from: string;
+    to: string;
+    cc?: string;
+    bcc?: string;
+    subject: string;
+    html_body?: string;
+    text_body?: string;
+    raw_email: string;
+    size: number;
+    created_at?: Date;
+    updated_at?: Date;
+}
+
+export interface StoredAttachment {
+    id?: number;
+    email_id: number;
+    filename: string;
+    content_type: string;
+    size: number;
+    storage_path: string;
+    created_at?: Date;
+    updated_at?: Date;
+}
+
+export interface StoredHeader {
+    id?: number;
+    email_id: number;
+    key: string;
+    value: string;
+    created_at?: Date;
+    updated_at?: Date;
+}

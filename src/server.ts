@@ -1,0 +1,122 @@
+import dotenv from 'dotenv';
+import express from 'express';
+import type { Request, Response } from 'express';
+import { SMTPServer } from 'smtp-server';
+import { Readable } from 'stream';
+import db from './config/database';
+import emailParser from './services/emailParser';
+import emailStorage from './services/emailStorage';
+import logger from './utils/logger';
+
+// Load environment variables
+dotenv.config();
+
+const app = express();
+const httpPort = 3000;
+const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
+
+// Health check endpoint
+app.get('/', (req: Request, res: Response) => {
+  res.json({
+    status: 'running',
+    service: 'Mailer SMTP Server',
+    smtpPort,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// SMTP Server Configuration
+const smtpServer = new SMTPServer({
+  authOptional: true,
+  banner: 'Mailer SMTP Server',
+
+  onConnect(session, callback) {
+    logger.info('SMTP client connected', {
+      remoteAddress: session.remoteAddress,
+      sessionId: session.id,
+    });
+    callback();
+  },
+
+  onMailFrom(address, session, callback) {
+    logger.debug('MAIL FROM', { address: address.address });
+    callback();
+  },
+
+  onRcptTo(address, session, callback) {
+    logger.debug('RCPT TO', { address: address.address });
+    callback();
+  },
+
+  async onData(stream: Readable, session: any, callback: (err?: Error | null) => void) {
+    try {
+      logger.info('📩 Receiving email', { sessionId: session.id });
+
+      // Parse the email
+      const parsedEmail = await emailParser.parseEmail(stream);
+
+      // Get inbox ID (default to 1 for now)
+      const inboxId = await emailStorage.getDefaultInboxId();
+
+      // Store email in database
+      const emailId = await emailStorage.storeEmail(parsedEmail, inboxId);
+
+      logger.info('✅ Email processed successfully', {
+        emailId,
+        messageId: parsedEmail.messageId,
+        subject: parsedEmail.subject,
+        from: parsedEmail.from,
+        to: parsedEmail.to,
+      });
+
+      callback();
+    } catch (error: any) {
+      logger.error('❌ Failed to process email', {
+        error: error.message,
+        stack: error.stack,
+      });
+      callback(new Error('Failed to process email'));
+    }
+  },
+
+  onClose(session) {
+    logger.info('SMTP client disconnected', { sessionId: session.id });
+  },
+});
+
+// Start SMTP Server
+smtpServer.listen(smtpPort, () => {
+  logger.info(`🚀 SMTP server running on port ${smtpPort}`);
+});
+
+// Start HTTP Server
+app.listen(httpPort, () => {
+  logger.info(`🌐 HTTP server running on port ${httpPort}`);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+  logger.info('SIGTERM received, shutting down gracefully...');
+
+  smtpServer.close(() => {
+    logger.info('SMTP server closed');
+  });
+
+  await db.destroy();
+  logger.info('Database connection closed');
+
+  process.exit(0);
+});
+
+process.on('SIGINT', async () => {
+  logger.info('SIGINT received, shutting down gracefully...');
+
+  smtpServer.close(() => {
+    logger.info('SMTP server closed');
+  });
+
+  await db.destroy();
+  logger.info('Database connection closed');
+
+  process.exit(0);
+});

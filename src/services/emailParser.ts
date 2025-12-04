@@ -1,0 +1,123 @@
+import { simpleParser, ParsedMail, AddressObject } from 'mailparser';
+import { Readable } from 'stream';
+import { v4 as uuidv4 } from 'uuid';
+import { ParsedEmail, EmailHeader, EmailAttachment } from '../types/email';
+import logger from '../utils/logger';
+
+class EmailParser {
+    /**
+     * Parse incoming email stream
+     */
+    async parseEmail(stream: Readable): Promise<ParsedEmail> {
+        try {
+            const mail: ParsedMail = await simpleParser(stream);
+
+            logger.debug('Parsing email', {
+                subject: mail.subject,
+                from: mail.from?.text,
+            });
+
+            // Extract email addresses
+            const from = this.extractAddress(mail.from);
+            const to = this.extractAddress(mail.to);
+            const cc = this.extractAddress(mail.cc);
+            const bcc = this.extractAddress(mail.bcc);
+
+            // Extract headers
+            const headers = this.extractHeaders(mail.headers);
+
+            // Extract attachments
+            const attachments = this.extractAttachments(mail);
+
+            // Get raw email (reconstruct if not available)
+            const rawEmail = mail.text || mail.html || '';
+
+            // Calculate email size
+            const size = Buffer.byteLength(rawEmail, 'utf8');
+
+            const parsedEmail: ParsedEmail = {
+                messageId: mail.messageId || uuidv4(),
+                from,
+                to,
+                cc,
+                bcc,
+                subject: mail.subject || '(No Subject)',
+                htmlBody: mail.html || undefined,
+                textBody: mail.text || undefined,
+                rawEmail,
+                size,
+                headers,
+                attachments,
+            };
+
+            logger.info('Email parsed successfully', {
+                messageId: parsedEmail.messageId,
+                subject: parsedEmail.subject,
+                attachmentCount: attachments.length,
+            });
+
+            return parsedEmail;
+        } catch (error) {
+            logger.error('Failed to parse email', error);
+            throw error;
+        }
+    }
+
+    /**
+     * Extract email address from AddressObject
+     */
+    private extractAddress(addressObj: AddressObject | AddressObject[] | undefined): string {
+        if (!addressObj) return '';
+
+        if (Array.isArray(addressObj)) {
+            return addressObj.map(addr => addr.text).join(', ');
+        }
+
+        return addressObj.text || '';
+    }
+
+    /**
+     * Extract headers from parsed mail
+     */
+    private extractHeaders(headers: Map<string, any>): EmailHeader[] {
+        const emailHeaders: EmailHeader[] = [];
+
+        headers.forEach((value, key) => {
+            // Convert value to string
+            let stringValue: string;
+
+            if (Array.isArray(value)) {
+                stringValue = value.join(', ');
+            } else if (typeof value === 'object') {
+                stringValue = JSON.stringify(value);
+            } else {
+                stringValue = String(value);
+            }
+
+            emailHeaders.push({
+                key,
+                value: stringValue,
+            });
+        });
+
+        return emailHeaders;
+    }
+
+    /**
+     * Extract attachments from parsed mail
+     */
+    private extractAttachments(mail: ParsedMail): EmailAttachment[] {
+        if (!mail.attachments || mail.attachments.length === 0) {
+            return [];
+        }
+
+        return mail.attachments.map(attachment => ({
+            filename: attachment.filename || 'unnamed',
+            contentType: attachment.contentType || 'application/octet-stream',
+            size: attachment.size || 0,
+            content: attachment.content,
+        }));
+    }
+}
+
+export default new EmailParser();

@@ -1,0 +1,147 @@
+import db from '../config/database';
+import { ParsedEmail, StoredEmail, StoredAttachment, StoredHeader } from '../types/email';
+import logger from '../utils/logger';
+import fs from 'fs/promises';
+import path from 'path';
+import { v4 as uuidv4 } from 'uuid';
+
+class EmailStorage {
+    private attachmentsPath: string;
+
+    constructor() {
+        this.attachmentsPath = process.env.ATTACHMENTS_PATH || './storage/attachments';
+        this.ensureAttachmentsDirectory();
+    }
+
+    /**
+     * Ensure attachments directory exists
+     */
+    private async ensureAttachmentsDirectory(): Promise<void> {
+        try {
+            await fs.mkdir(this.attachmentsPath, { recursive: true });
+            logger.info('Attachments directory ready', { path: this.attachmentsPath });
+        } catch (error) {
+            logger.error('Failed to create attachments directory', error);
+        }
+    }
+
+    /**
+     * Store email and related data in database
+     */
+    async storeEmail(parsedEmail: ParsedEmail, inboxId: number = 1): Promise<number> {
+        const trx = await db.transaction();
+
+        try {
+            logger.info('Storing email in database', {
+                messageId: parsedEmail.messageId,
+                subject: parsedEmail.subject,
+            });
+
+            // Insert email record
+            const [emailId] = await trx('emails').insert({
+                inbox_id: inboxId,
+                message_id: parsedEmail.messageId,
+                from: parsedEmail.from,
+                to: parsedEmail.to,
+                cc: parsedEmail.cc || null,
+                bcc: parsedEmail.bcc || null,
+                subject: parsedEmail.subject,
+                html_body: parsedEmail.htmlBody || null,
+                text_body: parsedEmail.textBody || null,
+                raw_email: parsedEmail.rawEmail,
+                size: parsedEmail.size,
+                created_at: new Date(),
+                updated_at: new Date(),
+            });
+
+            logger.debug('Email record inserted', { emailId });
+
+            // Store headers
+            if (parsedEmail.headers.length > 0) {
+                await this.storeHeaders(trx, emailId, parsedEmail.headers);
+            }
+
+            // Store attachments
+            if (parsedEmail.attachments.length > 0) {
+                await this.storeAttachments(trx, emailId, parsedEmail.attachments);
+            }
+
+            // Commit transaction
+            await trx.commit();
+
+            logger.info('Email stored successfully', {
+                emailId,
+                messageId: parsedEmail.messageId,
+                headerCount: parsedEmail.headers.length,
+                attachmentCount: parsedEmail.attachments.length,
+            });
+
+            return emailId;
+        } catch (error) {
+            // Rollback transaction on error
+            await trx.rollback();
+            logger.error('Failed to store email', error);
+            throw error;
+        }
+    }
+
+    /**
+     * Store email headers
+     */
+    private async storeHeaders(trx: any, emailId: number, headers: any[]): Promise<void> {
+        const headerRecords = headers.map(header => ({
+            email_id: emailId,
+            key: header.key,
+            value: header.value,
+            created_at: new Date(),
+            updated_at: new Date(),
+        }));
+
+        await trx('headers').insert(headerRecords);
+        logger.debug('Headers stored', { count: headerRecords.length });
+    }
+
+    /**
+     * Store email attachments
+     */
+    private async storeAttachments(trx: any, emailId: number, attachments: any[]): Promise<void> {
+        for (const attachment of attachments) {
+            // Generate unique filename
+            const uniqueFilename = `${uuidv4()}_${attachment.filename}`;
+            const storagePath = path.join(this.attachmentsPath, uniqueFilename);
+
+            // Save file to disk
+            await fs.writeFile(storagePath, attachment.content);
+            logger.debug('Attachment saved to disk', { filename: uniqueFilename });
+
+            // Insert attachment record
+            await trx('attachments').insert({
+                email_id: emailId,
+                filename: attachment.filename,
+                content_type: attachment.contentType,
+                size: attachment.size,
+                storage_path: storagePath,
+                created_at: new Date(),
+                updated_at: new Date(),
+            });
+        }
+
+        logger.debug('Attachments stored', { count: attachments.length });
+    }
+
+    /**
+     * Get default inbox ID (for now, we'll use inbox_id = 1)
+     * In production, this would be determined by SMTP credentials or recipient
+     */
+    async getDefaultInboxId(): Promise<number> {
+        try {
+            const inbox = await db('inboxes').first('id').orderBy('id', 'asc');
+            return inbox?.id || 1;
+        } catch (error) {
+            logger.warn('Could not fetch inbox, using default ID 1', error);
+            return 1;
+        }
+    }
+}
+
+export default new EmailStorage();
