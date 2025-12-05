@@ -130,12 +130,43 @@ class EmailStorage {
     }
 
     /**
-     * Get default inbox ID (for now, we'll use inbox_id = 1)
-     * In production, this would be determined by SMTP credentials or recipient
+     * Authenticate inbox credentials and return inbox ID
+     * This is how emails are routed to the correct application/inbox
+     */
+    async authenticateInbox(username: string, password: string): Promise<number | null> {
+        try {
+            logger.debug('Authenticating inbox credentials', { username });
+
+            const inbox = await db('inboxes')
+                .where({ username, password })
+                .andWhere('is_active', true)
+                .first('id', 'name');
+
+            if (inbox) {
+                logger.info('Inbox authenticated successfully', {
+                    inboxId: inbox.id,
+                    inboxName: inbox.name
+                });
+                return inbox.id;
+            }
+
+            logger.warn('Invalid inbox credentials', { username });
+            return null;
+        } catch (error) {
+            logger.error('Error authenticating inbox', error);
+            return null;
+        }
+    }
+
+    /**
+     * Get default inbox ID (fallback when authentication is optional)
      */
     async getDefaultInboxId(): Promise<number> {
         try {
-            const inbox = await db('inboxes').first('id').orderBy('id', 'asc');
+            const inbox = await db('inboxes')
+                .where('is_active', true)
+                .first('id')
+                .orderBy('id', 'asc');
             return inbox?.id || 1;
         } catch (error) {
             logger.warn('Could not fetch inbox, using default ID 1', error);

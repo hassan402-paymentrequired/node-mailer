@@ -7,6 +7,7 @@ import db from './config/database';
 import emailParser from './services/emailParser';
 import emailStorage from './services/emailStorage';
 import logger from './utils/logger';
+import nodemailer from 'nodemailer'; 
 
 // Load environment variables
 dotenv.config();
@@ -25,10 +26,41 @@ app.get('/', (req: Request, res: Response) => {
   });
 });
 
+
+const transporter = nodemailer.createTransport({
+  host: "127.0.0.1",
+  port: 2525,
+  secure: false,
+  tls: { rejectUnauthorized: false }
+});
+
+
+app.get('/send', async (req, res) => {
+  try {
+    const info = await transporter.sendMail({
+      from: '"Example Team" <team@example.com>',
+      to: "alice@example.com",
+      subject: "Hello theree",
+      text: "Hello world?",
+      html: "<b style='color: red'>Hello world?</b>",
+    });
+
+    return res.json({ service: 'mail sent' });
+  } catch (err) {
+    console.error("Error while sending mail", err);
+  }
+});
+
+
+
+
+
+
 // SMTP Server Configuration
 const smtpServer = new SMTPServer({
   authOptional: true,
-  banner: 'Mailer SMTP Server',
+  banner: 'Mailer SMTP Server ',
+  secure: false,
 
   onConnect(session, callback) {
     logger.info('SMTP client connected', {
@@ -50,12 +82,14 @@ const smtpServer = new SMTPServer({
 
   async onData(stream: Readable, session: any, callback: (err?: Error | null) => void) {
     try {
-      logger.info('📩 Receiving email', { sessionId: session.id });
+      logger.info('📩 Receiving email', {
+        sessionId: session.id,
+      });
 
       // Parse the email
       const parsedEmail = await emailParser.parseEmail(stream);
 
-      // Get inbox ID (default to 1 for now)
+      // All emails go to the default inbox (inbox ID 1)
       const inboxId = await emailStorage.getDefaultInboxId();
 
       // Store email in database
@@ -63,6 +97,7 @@ const smtpServer = new SMTPServer({
 
       logger.info('✅ Email processed successfully', {
         emailId,
+        inboxId,
         messageId: parsedEmail.messageId,
         subject: parsedEmail.subject,
         from: parsedEmail.from,
