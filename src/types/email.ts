@@ -26,7 +26,7 @@ export interface EmailAttachment {
 }
 
 export interface StoredEmail {
-    id?: number;
+    id?: string;
     inbox_id: number;
     message_id: string;
     from: string;
@@ -43,7 +43,7 @@ export interface StoredEmail {
 }
 
 export interface StoredAttachment {
-    id?: number;
+    id?: string;
     email_id: number;
     filename: string;
     content_type: string;
@@ -54,7 +54,7 @@ export interface StoredAttachment {
 }
 
 export interface StoredHeader {
-    id?: number;
+    id?: string;
     email_id: number;
     key: string;
     value: string;

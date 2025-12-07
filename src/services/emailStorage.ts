@@ -4,6 +4,7 @@ import logger from '../utils/logger';
 import fs from 'fs/promises';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
+import { ulid } from 'ulid';
 
 class EmailStorage {
     private attachmentsPath: string;
@@ -28,7 +29,7 @@ class EmailStorage {
     /**
      * Store email and related data in database
      */
-    async storeEmail(parsedEmail: ParsedEmail, inboxId: number = 1): Promise<number> {
+    async storeEmail(parsedEmail: ParsedEmail, inboxId: number = 1): Promise<string> {
         const trx = await db.transaction();
 
         try {
@@ -37,8 +38,12 @@ class EmailStorage {
                 subject: parsedEmail.subject,
             });
 
+            const emailId = ulid();
+
+
             // Insert email record
-            const [emailId] = await trx('emails').insert({
+             await trx('emails').insert({
+                id: emailId,
                 inbox_id: inboxId,
                 message_id: parsedEmail.messageId,
                 from: parsedEmail.from,
@@ -88,8 +93,9 @@ class EmailStorage {
     /**
      * Store email headers
      */
-    private async storeHeaders(trx: any, emailId: number, headers: any[]): Promise<void> {
+    private async storeHeaders(trx: any, emailId: string, headers: any[]): Promise<void> {
         const headerRecords = headers.map(header => ({
+            id: ulid(),
             email_id: emailId,
             key: header.key,
             value: header.value,
@@ -104,7 +110,7 @@ class EmailStorage {
     /**
      * Store email attachments
      */
-    private async storeAttachments(trx: any, emailId: number, attachments: any[]): Promise<void> {
+    private async storeAttachments(trx: any, emailId: string, attachments: any[]): Promise<void> {
         for (const attachment of attachments) {
             // Generate unique filename
             const uniqueFilename = `${uuidv4()}_${attachment.filename}`;
@@ -116,6 +122,7 @@ class EmailStorage {
 
             // Insert attachment record
             await trx('attachments').insert({
+                 id: ulid(),
                 email_id: emailId,
                 filename: attachment.filename,
                 content_type: attachment.contentType,
