@@ -41,6 +41,10 @@ const transporter = nodemailer.createTransport({
   host: "127.0.0.1",
   port: 2525,
   secure: false,
+  auth: {
+    user: "user1",
+    pass: "password1",
+  },
   tls: { rejectUnauthorized: false }
 });
 
