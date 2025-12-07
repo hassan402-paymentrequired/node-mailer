@@ -140,8 +140,15 @@ class EmailStorage {
      * Authenticate inbox credentials and return inbox ID
      * This is how emails are routed to the correct application/inbox
      */
-    async authenticateInbox(username: string, password: string): Promise<number | null> {
+    async authenticateInbox(username?: string, password?: string): Promise<number | null> {
         try {
+
+            if (!username || !password) {
+                logger.warn('Missing username or password for inbox authentication');
+                return null;
+            }
+
+
             logger.debug('Authenticating inbox credentials', { username });
 
             const inbox = await db('inboxes')

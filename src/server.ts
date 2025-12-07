@@ -2,12 +2,20 @@ import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { SMTPServer } from 'smtp-server';
+import type { SMTPServerSession } from 'smtp-server';
 import { Readable } from 'stream';
 import db from './config/database';
 import emailParser from './services/emailParser';
 import emailStorage from './services/emailStorage';
 import logger from './utils/logger';
-import nodemailer from 'nodemailer'; 
+import nodemailer from 'nodemailer';
+
+// Extend SMTPServerSession to include custom properties
+declare module 'smtp-server' {
+  interface SMTPServerSession {
+    inboxId?: string | number;
+  }
+}
 
 // Load environment variables
 dotenv.config();
@@ -27,6 +35,8 @@ app.get('/', (req: Request, res: Response) => {
 });
 
 
+
+// testing nodemailer
 const transporter = nodemailer.createTransport({
   host: "127.0.0.1",
   port: 2525,
@@ -53,12 +63,9 @@ app.get('/send', async (req, res) => {
 
 
 
-
-
-
 // SMTP Server Configuration
 const smtpServer = new SMTPServer({
-  authOptional: true,
+  authOptional: process.env.ENVIRONMENT === 'development' ? true : false,
   banner: 'Mailer SMTP Server ',
   secure: false,
 
@@ -68,6 +75,24 @@ const smtpServer = new SMTPServer({
       sessionId: session.id,
     });
     callback();
+  },
+
+  async onAuth(auth, session, callback) {
+    const { username, password } = auth;
+
+    try {
+      const inboxId = await emailStorage.authenticateInbox(username, password);
+
+      if (!inboxId) {
+        return callback(new Error("Invalid username or password"));
+      }
+
+      session.inboxId = inboxId;
+
+      return callback(null, { user: { inboxId } });
+    } catch (err) {
+      return callback(new Error("Authentication failed"));
+    }
   },
 
   onMailFrom(address, session, callback) {
@@ -86,11 +111,14 @@ const smtpServer = new SMTPServer({
         sessionId: session.id,
       });
 
+      let inboxId = session.inboxId;
+
+       if (!inboxId) {
+        return callback(new Error("User not authenticated"));
+      }
+
       // Parse the email
       const parsedEmail = await emailParser.parseEmail(stream);
-
-      // All emails go to the default inbox (inbox ID 1)
-      const inboxId = await emailStorage.getDefaultInboxId();
 
       // Store email in database
       const emailId = await emailStorage.storeEmail(parsedEmail, inboxId);
