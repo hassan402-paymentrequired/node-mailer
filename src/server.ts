@@ -9,6 +9,8 @@ import emailParser from './services/emailParser';
 import emailStorage from './services/emailStorage';
 import logger from './utils/logger';
 import nodemailer from 'nodemailer';
+import fs from 'fs';
+
 
 // Extend SMTPServerSession to include custom properties
 declare module 'smtp-server' {
@@ -71,7 +73,11 @@ app.get('/send', async (req, res) => {
 const smtpServer = new SMTPServer({
   authOptional: process.env.ENVIRONMENT === 'development' ? true : false,
   banner: 'Mailer SMTP Server ',
-  secure: false,
+  secure: process.env.ENVIRONMENT === 'development' ? true : false, 
+  key: fs.readFileSync("/etc/letsencrypt/live/mail.errormine.com.ng/privkey.pem"),
+  cert: fs.readFileSync("/etc/letsencrypt/live/mail.errormine.com.ng/fullchain.pem"),
+  // If needed:
+  ca: fs.readFileSync("/etc/letsencrypt/live/mail.errormine.com.ng/fullchain.pem"),
 
   onConnect(session, callback) {
     logger.info('SMTP client connected', {
