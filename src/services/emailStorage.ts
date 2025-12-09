@@ -29,7 +29,7 @@ class EmailStorage {
     /**
      * Store email and related data in database
      */
-    async storeEmail(parsedEmail: ParsedEmail, inboxId: number = 1): Promise<string> {
+    async storeEmail(parsedEmail: ParsedEmail, inboxId: string): Promise<string> {
         const trx = await db.transaction();
 
         try {

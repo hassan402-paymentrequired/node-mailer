@@ -74,10 +74,10 @@ const smtpServer = new SMTPServer({
   authOptional: process.env.ENVIRONMENT === 'development' ? true : false,
   banner: 'Mailer SMTP Server ',
   secure: process.env.ENVIRONMENT === 'development' ? true : false, 
-  key: fs.readFileSync("/etc/letsencrypt/live/mail.errormine.com.ng/privkey.pem"),
-  cert: fs.readFileSync("/etc/letsencrypt/live/mail.errormine.com.ng/fullchain.pem"),
+  key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+  cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
   // If needed:
-  ca: fs.readFileSync("/etc/letsencrypt/live/mail.errormine.com.ng/fullchain.pem"),
+  ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
 
   onConnect(session, callback) {
     logger.info('SMTP client connected', {
