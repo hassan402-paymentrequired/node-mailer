@@ -1,6 +1,8 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
+import { createServer } from 'http';
+import { Server as SocketIOServer } from 'socket.io';
 import { SMTPServer } from 'smtp-server';
 import type { SMTPServerSession } from 'smtp-server';
 import { Readable } from 'stream';
@@ -23,8 +25,25 @@ declare module 'smtp-server' {
 dotenv.config();
 
 const app = express();
+const httpServer = createServer(app);
+const io = new SocketIOServer(httpServer, {
+  cors: {
+    origin: process.env.BACKEND_URL,
+    methods: ["GET", "POST"]
+  }
+});
+
 const httpPort = 3000;
 const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
+
+// Socket.IO connection handling
+io.on('connection', (socket) => {
+  logger.info('Client connected to WebSocket', { socketId: socket.id });
+
+  socket.on('disconnect', () => {
+    logger.info('Client disconnected from WebSocket', { socketId: socket.id });
+  });
+});
 
 // Health check endpoint
 app.get('/', (req: Request, res: Response) => {
@@ -35,38 +54,6 @@ app.get('/', (req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
   });
 });
-
-
-
-// testing nodemailer
-const transporter = nodemailer.createTransport({
-  host: "127.0.0.1",
-  port: 2525,
-  secure: false,
-  auth: {
-    user: "user1",
-    pass: "password1",
-  },
-  tls: { rejectUnauthorized: false }
-});
-
-
-app.get('/send', async (req, res) => {
-  try {
-    const info = await transporter.sendMail({
-      from: '"Example Team" <team@example.com>',
-      to: "alice@example.com",
-      subject: "Hello theree",
-      text: "Hello world?",
-      html: "<b style='color: red'>Hello world?</b>",
-    });
-
-    return res.json({ service: 'mail sent' });
-  } catch (err) {
-    console.error("Error while sending mail", err);
-  }
-});
-
 
 
 // SMTP Server Configuration
@@ -123,7 +110,7 @@ const smtpServer = new SMTPServer({
 
       let inboxId = session.inboxId;
 
-       if (!inboxId) {
+      if (!inboxId) {
         return callback(new Error("User not authenticated"));
       }
 
@@ -140,6 +127,11 @@ const smtpServer = new SMTPServer({
         subject: parsedEmail.subject,
         from: parsedEmail.from,
         to: parsedEmail.to,
+      });
+
+      // Emit WebSocket event for real-time updates
+      io.emit('new-email', {
+        id: emailId,
       });
 
       callback();
@@ -162,9 +154,10 @@ smtpServer.listen(smtpPort, () => {
   logger.info(`🚀 SMTP server running on port ${smtpPort}`);
 });
 
-// Start HTTP Server
-app.listen(httpPort, () => {
+// Start HTTP Server with Socket.IO
+httpServer.listen(httpPort, () => {
   logger.info(`🌐 HTTP server running on port ${httpPort}`);
+  logger.info(`🔌 WebSocket server ready`);
 });
 
 // Graceful shutdown
