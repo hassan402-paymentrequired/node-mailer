@@ -33,19 +33,6 @@ const io = new SocketIOServer(httpServer, {
   }
 });
 
-const httpPort = 3000;
-const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
-
-// Socket.IO connection handling
-io.on('connection', (socket) => {
-  logger.info('Client connected to WebSocket', { socketId: socket.id });
-
-  socket.on('disconnect', () => {
-    logger.info('Client disconnected from WebSocket', { socketId: socket.id });
-  });
-});
-
-// Health check endpoint
 app.get('/', (req: Request, res: Response) => {
   res.json({
     status: 'running',
@@ -60,11 +47,10 @@ app.get('/', (req: Request, res: Response) => {
 const smtpServer = new SMTPServer({
   authOptional: process.env.ENVIRONMENT === 'development' ? true : false,
   banner: 'Mailer SMTP Server ',
-  secure: process.env.ENVIRONMENT === 'development' ? true : false, 
-  key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-  cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-  // If needed:
-  ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  secure: process.env.ENVIRONMENT === 'development' ? false : true,
+  // key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+  // cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  // ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
 
   onConnect(session, callback) {
     logger.info('SMTP client connected', {
@@ -129,10 +115,19 @@ const smtpServer = new SMTPServer({
         to: parsedEmail.to,
       });
 
-      // Emit WebSocket event for real-time updates
-      io.emit('new-email', {
-        id: emailId,
-      });
+      // Get user_id from inbox to emit to correct room
+      const inbox = await db('inboxes')
+        .where('id', inboxId)
+        .select('user_id')
+        .first();
+
+      if (inbox && inbox.user_id) {
+        // Emit WebSocket event only to the user who owns this inbox
+        io.to(`user-${inbox.user_id}`).emit('new-email', {
+          id: emailId,
+        });
+        logger.info('📤 WebSocket event emitted to user', { userId: inbox.user_id, emailId });
+      }
 
       callback();
     } catch (error: any) {
