@@ -33,6 +33,18 @@ const io = new SocketIOServer(httpServer, {
   }
 });
 
+const httpPort = 3000;
+const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
+
+// Socket.IO connection handling
+io.on('connection', (socket) => {
+  logger.info('Client connected to WebSocket', { socketId: socket.id });
+
+  socket.on('disconnect', () => {
+    logger.info('Client disconnected from WebSocket', { socketId: socket.id });
+  });
+});
+
 app.get('/', (req: Request, res: Response) => {
   res.json({
     status: 'running',
@@ -48,9 +60,9 @@ const smtpServer = new SMTPServer({
   authOptional: process.env.ENVIRONMENT === 'development' ? true : false,
   banner: 'Mailer SMTP Server ',
   secure: process.env.ENVIRONMENT === 'development' ? false : true,
-  // key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-  // cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-  // ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+  cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
 
   onConnect(session, callback) {
     logger.info('SMTP client connected', {
