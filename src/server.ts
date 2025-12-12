@@ -25,10 +25,14 @@ dotenv.config();
 const app = express();
 const httpServer = createServer(app);
 const io = new SocketIOServer(httpServer, {
-  cors: {
-    origin: process.env.BACKEND_URL || 'https://mailvoidr.com',
-    methods: ["GET", "POST"]
-  }
+ cors: {
+  origin: [
+    'https://mailvoidr.com',
+    'https://app.mailvoidr.com'
+  ],
+  methods: ['GET', 'POST']
+}
+
 });
 
 const httpPort = 3000;
