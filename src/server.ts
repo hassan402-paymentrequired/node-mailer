@@ -14,21 +14,19 @@ import nodemailer from 'nodemailer';
 import fs from 'fs';
 
 
-// Extend SMTPServerSession to include custom properties
 declare module 'smtp-server' {
   interface SMTPServerSession {
     inboxId?: string | number;
   }
 }
 
-// Load environment variables
 dotenv.config();
 
 const app = express();
 const httpServer = createServer(app);
 const io = new SocketIOServer(httpServer, {
   cors: {
-    origin: process.env.BACKEND_URL,
+    origin: process.env.BACKEND_URL || 'https://mailvoidr.com',
     methods: ["GET", "POST"]
   }
 });
@@ -36,7 +34,6 @@ const io = new SocketIOServer(httpServer, {
 const httpPort = 3000;
 const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
 
-// Socket.IO connection handling
 io.on('connection', (socket) => {
   logger.info('Client connected to WebSocket', { socketId: socket.id });
 
@@ -115,26 +112,18 @@ const smtpServer = new SMTPServer({
       // Parse the email
       const parsedEmail = await emailParser.parseEmail(stream);
 
-      // Store email in database
       const emailId = await emailStorage.storeEmail(parsedEmail, inboxId);
 
       logger.info('✅ Email processed successfully', {
         emailId,
-        inboxId,
-        messageId: parsedEmail.messageId,
-        subject: parsedEmail.subject,
-        from: parsedEmail.from,
-        to: parsedEmail.to,
       });
 
-      // Get user_id from inbox to emit to correct room
       const inbox = await db('inboxes')
         .where('id', inboxId)
         .select('user_id')
         .first();
 
       if (inbox && inbox.user_id) {
-        // Emit WebSocket event only to the user who owns this inbox
         io.to(`user-${inbox.user_id}`).emit('new-email', {
           id: emailId,
         });
