@@ -33,6 +33,7 @@ const io = new SocketIOServer(httpServer, {
   methods: ['GET', 'POST']
 },
 transports: ['websocket', 'polling'],
+allowEIO3: true
 
 });
 
