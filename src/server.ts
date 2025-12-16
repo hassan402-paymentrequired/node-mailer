@@ -31,7 +31,8 @@ const io = new SocketIOServer(httpServer, {
     'https://app.mailvoidr.com'
   ],
   methods: ['GET', 'POST']
-}
+},
+transports: ['websocket', 'polling'],
 
 });
 
