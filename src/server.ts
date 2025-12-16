@@ -32,7 +32,14 @@ const io = new SocketIOServer(httpServer, {
   ],
   methods: ['GET', 'POST']
 },
-transports: ['websocket', 'polling'],
+transports: [
+    'websocket', 
+    'flashsocket', 
+    'htmlfile', 
+    'xhr-polling', 
+    'jsonp-polling', 
+    'polling'
+],
 allowEIO3: true
 
 });
