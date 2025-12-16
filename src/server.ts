@@ -34,10 +34,6 @@ const io = new SocketIOServer(httpServer, {
 },
 transports: [
     'websocket', 
-    'flashsocket', 
-    'htmlfile', 
-    'xhr-polling', 
-    'jsonp-polling', 
     'polling'
 ],
 allowEIO3: true
