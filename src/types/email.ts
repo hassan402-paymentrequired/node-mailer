@@ -27,7 +27,7 @@ export interface EmailAttachment {
 
 export interface StoredEmail {
     id?: string;
-    inbox_id: number;
+    inbox_id: string; // ULID is a string
     message_id: string;
     from: string;
     to: string;
@@ -44,7 +44,7 @@ export interface StoredEmail {
 
 export interface StoredAttachment {
     id?: string;
-    email_id: number;
+    email_id: string; // ULID is a string
     filename: string;
     content_type: string;
     size: number;
@@ -55,7 +55,7 @@ export interface StoredAttachment {
 
 export interface StoredHeader {
     id?: string;
-    email_id: number;
+    email_id: string; // ULID is a string
     key: string;
     value: string;
     created_at?: Date;

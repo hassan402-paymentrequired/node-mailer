@@ -6,11 +6,31 @@ import logger from '../utils/logger';
 
 class EmailParser {
     /**
+     * Buffer a stream into a Buffer
+     */
+    private async streamToBuffer(stream: Readable): Promise<Buffer> {
+        const chunks: Buffer[] = [];
+        
+        return new Promise((resolve, reject) => {
+            stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+            stream.on('error', reject);
+            stream.on('end', () => resolve(Buffer.concat(chunks)));
+        });
+    }
+
+    /**
      * Parse incoming email stream
      */
     async parseEmail(stream: Readable): Promise<ParsedEmail> {
         try {
-            const mail: ParsedMail = await simpleParser(stream);
+            // Buffer the stream to capture raw email before parsing
+            const rawEmailBuffer = await this.streamToBuffer(stream);
+            const rawEmail = rawEmailBuffer.toString('utf-8');
+            const size = rawEmailBuffer.length;
+
+            // Create a new readable stream from the buffer for parsing
+            const parseStream = Readable.from(rawEmailBuffer);
+            const mail: ParsedMail = await simpleParser(parseStream);
 
             logger.debug('Parsing email', {
                 subject: mail.subject,
@@ -28,12 +48,6 @@ class EmailParser {
 
             // Extract attachments
             const attachments = this.extractAttachments(mail);
-
-            // Get raw email (reconstruct if not available)
-            const rawEmail = mail.text || mail.html || '';
-
-            // Calculate email size
-            const size = Buffer.byteLength(rawEmail, 'utf8');
 
             const parsedEmail: ParsedEmail = {
                 messageId: mail.messageId || uuidv4(),

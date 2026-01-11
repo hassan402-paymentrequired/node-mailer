@@ -30,19 +30,29 @@ class EmailStorage {
      * Store email and related data in database
      */
     async storeEmail(parsedEmail: ParsedEmail, inboxId: string): Promise<string> {
+        // Validate inputs
+        if (!inboxId || typeof inboxId !== 'string') {
+            throw new Error('Invalid inbox ID');
+        }
+
+        if (!parsedEmail.messageId || !parsedEmail.from || !parsedEmail.to) {
+            throw new Error('Invalid email data: missing required fields');
+        }
+
         const trx = await db.transaction();
 
         try {
             logger.info('Storing email in database', {
                 messageId: parsedEmail.messageId,
                 subject: parsedEmail.subject,
+                inboxId,
+                size: parsedEmail.size,
             });
 
             const emailId = ulid();
 
-
             // Insert email record
-             await trx('emails').insert({
+            await trx('emails').insert({
                 id: emailId,
                 inbox_id: inboxId,
                 message_id: parsedEmail.messageId,
@@ -50,7 +60,7 @@ class EmailStorage {
                 to: parsedEmail.to,
                 cc: parsedEmail.cc || null,
                 bcc: parsedEmail.bcc || null,
-                subject: parsedEmail.subject,
+                subject: parsedEmail.subject || '(No Subject)',
                 html_body: parsedEmail.htmlBody || null,
                 text_body: parsedEmail.textBody || null,
                 raw_email: parsedEmail.rawEmail,
@@ -114,20 +124,27 @@ class EmailStorage {
         for (const attachment of attachments) {
             // Generate unique filename
             const uniqueFilename = `${uuidv4()}_${attachment.filename}`;
-            const storagePath = path.join(this.attachmentsPath, uniqueFilename);
+            const storagePath = path.resolve(this.attachmentsPath, uniqueFilename); // Use absolute path
+
+            // Ensure directory exists
+            await this.ensureAttachmentsDirectory();
 
             // Save file to disk
             await fs.writeFile(storagePath, attachment.content);
-            logger.debug('Attachment saved to disk', { filename: uniqueFilename });
+            logger.debug('Attachment saved to disk', { 
+                filename: uniqueFilename,
+                path: storagePath,
+                size: attachment.size 
+            });
 
-            // Insert attachment record
+            // Insert attachment record with absolute path
             await trx('attachments').insert({
                  id: ulid(),
                 email_id: emailId,
                 filename: attachment.filename,
                 content_type: attachment.contentType,
                 size: attachment.size,
-                storage_path: storagePath,
+                storage_path: storagePath, // Store absolute path
                 created_at: new Date(),
                 updated_at: new Date(),
             });
@@ -140,7 +157,7 @@ class EmailStorage {
      * Authenticate inbox credentials and return inbox ID
      * This is how emails are routed to the correct application/inbox
      */
-    async authenticateInbox(username?: string, password?: string): Promise<number | null> {
+    async authenticateInbox(username?: string, password?: string): Promise<string | null> {
         try {
 
             if (!username || !password) {
@@ -161,7 +178,7 @@ class EmailStorage {
                     inboxId: inbox.id,
                     inboxName: inbox.name
                 });
-                return inbox.id;
+                return inbox.id as string; // ULID is stored as string
             }
 
             logger.warn('Invalid inbox credentials', { username });
@@ -175,16 +192,16 @@ class EmailStorage {
     /**
      * Get default inbox ID (fallback when authentication is optional)
      */
-    async getDefaultInboxId(): Promise<number> {
+    async getDefaultInboxId(): Promise<string | null> {
         try {
             const inbox = await db('inboxes')
                 .where('is_active', true)
-                .first('id')
-                .orderBy('id', 'asc');
-            return inbox?.id || 1;
+                .orderBy('id', 'asc')
+                .first('id');
+            return inbox?.id as string | null;
         } catch (error) {
-            logger.warn('Could not fetch inbox, using default ID 1', error);
-            return 1;
+            logger.warn('Could not fetch default inbox', error);
+            return null;
         }
     }
 }

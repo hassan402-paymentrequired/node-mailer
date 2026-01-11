@@ -16,7 +16,7 @@ import fs from 'fs';
 
 declare module 'smtp-server' {
   interface SMTPServerSession {
-    inboxId?: string | number;
+    inboxId?: string; // ULID is a string
   }
 }
 
@@ -25,18 +25,18 @@ dotenv.config();
 const app = express();
 const httpServer = createServer(app);
 const io = new SocketIOServer(httpServer, {
- cors: {
-  origin: [
-    'https://mailvoidr.com',
-    'https://app.mailvoidr.com'
-  ],
-  methods: ['GET', 'POST']
-},
-transports: [
-    'websocket', 
+  cors: {
+    origin: [
+      'https://mailvoidr.com',
+      'https://app.mailvoidr.com'
+    ],
+    methods: ['GET', 'POST']
+  },
+  transports: [
+    'websocket',
     'polling'
-],
-allowEIO3: true
+  ],
+  allowEIO3: true
 
 });
 
@@ -45,6 +45,13 @@ const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
 
 io.on('connection', (socket) => {
   logger.info('Client connected to WebSocket', { socketId: socket.id });
+
+  // Handle user room joining for real-time email updates
+  socket.on('join-user-room', (userId: string) => {
+    const roomName = `user-${userId}`;
+    socket.join(roomName);
+    logger.info('User joined room', { socketId: socket.id, userId, roomName });
+  });
 
   socket.on('disconnect', () => {
     logger.info('Client disconnected from WebSocket', { socketId: socket.id });
@@ -110,23 +117,45 @@ const smtpServer = new SMTPServer({
     try {
       logger.info('📩 Receiving email', {
         sessionId: session.id,
+        remoteAddress: session.remoteAddress,
       });
 
       let inboxId = session.inboxId;
 
       if (!inboxId) {
+        logger.warn('Email received without authentication', { sessionId: session.id });
         return callback(new Error("User not authenticated"));
+      }
+
+      // Validate inbox ID is a string (ULID)
+      if (typeof inboxId !== 'string') {
+        logger.error('Invalid inbox ID type', { inboxId, type: typeof inboxId });
+        return callback(new Error("Invalid inbox configuration"));
       }
 
       // Parse the email
       const parsedEmail = await emailParser.parseEmail(stream);
 
+      // Validate parsed email
+      if (!parsedEmail.messageId || !parsedEmail.from || !parsedEmail.to) {
+        logger.error('Invalid email structure', {
+          hasMessageId: !!parsedEmail.messageId,
+          hasFrom: !!parsedEmail.from,
+          hasTo: !!parsedEmail.to,
+        });
+        return callback(new Error("Invalid email format"));
+      }
+
       const emailId = await emailStorage.storeEmail(parsedEmail, inboxId);
 
       logger.info('✅ Email processed successfully', {
         emailId,
+        inboxId,
+        subject: parsedEmail.subject,
+        size: parsedEmail.size,
       });
 
+      // Get inbox user for WebSocket notification
       const inbox = await db('inboxes')
         .where('id', inboxId)
         .select('user_id')
@@ -137,6 +166,8 @@ const smtpServer = new SMTPServer({
           id: emailId,
         });
         logger.info('📤 WebSocket event emitted to user', { userId: inbox.user_id, emailId });
+      } else {
+        logger.warn('Inbox user not found for WebSocket notification', { inboxId });
       }
 
       callback();
@@ -144,6 +175,8 @@ const smtpServer = new SMTPServer({
       logger.error('❌ Failed to process email', {
         error: error.message,
         stack: error.stack,
+        sessionId: session.id,
+        inboxId: session.inboxId,
       });
       callback(new Error('Failed to process email'));
     }
