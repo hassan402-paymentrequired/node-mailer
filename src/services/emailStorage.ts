@@ -101,6 +101,82 @@ class EmailStorage {
     }
 
     /**
+     * Store email for virtual email address (new feature)
+     * Similar to storeEmail but links to virtual_email_addresses instead of inboxes
+     */
+    async storeEmailForVirtualAddress(parsedEmail: ParsedEmail, virtualEmailId: string): Promise<string> {
+        // Validate inputs
+        if (!virtualEmailId || typeof virtualEmailId !== 'string') {
+            throw new Error('Invalid virtual email ID');
+        }
+
+        if (!parsedEmail.messageId || !parsedEmail.from || !parsedEmail.to) {
+            throw new Error('Invalid email data: missing required fields');
+        }
+
+        const trx = await db.transaction();
+
+        try {
+            logger.info('Storing email for virtual address', {
+                messageId: parsedEmail.messageId,
+                subject: parsedEmail.subject,
+                virtualEmailId,
+                size: parsedEmail.size,
+            });
+
+            const emailId = ulid();
+
+            // Insert email record linked to virtual email address
+            await trx('emails').insert({
+                id: emailId,
+                virtual_email_address_id: virtualEmailId, // NEW: Link to virtual address
+                inbox_id: null, // No inbox association
+                message_id: parsedEmail.messageId,
+                from: parsedEmail.from,
+                to: parsedEmail.to,
+                cc: parsedEmail.cc || null,
+                bcc: parsedEmail.bcc || null,
+                subject: parsedEmail.subject || '(No Subject)',
+                html_body: parsedEmail.htmlBody || null,
+                text_body: parsedEmail.textBody || null,
+                raw_email: parsedEmail.rawEmail,
+                size: parsedEmail.size,
+                created_at: new Date(),
+                updated_at: new Date(),
+            });
+
+            logger.debug('Email record inserted for virtual address', { emailId });
+
+            // Store headers
+            if (parsedEmail.headers.length > 0) {
+                await this.storeHeaders(trx, emailId, parsedEmail.headers);
+            }
+
+            // Store attachments
+            if (parsedEmail.attachments.length > 0) {
+                await this.storeAttachments(trx, emailId, parsedEmail.attachments);
+            }
+
+            // Commit transaction
+            await trx.commit();
+
+            logger.info('Email stored successfully for virtual address', {
+                emailId,
+                messageId: parsedEmail.messageId,
+                headerCount: parsedEmail.headers.length,
+                attachmentCount: parsedEmail.attachments.length,
+            });
+
+            return emailId;
+        } catch (error) {
+            // Rollback transaction on error
+            await trx.rollback();
+            logger.error('Failed to store email for virtual address', error);
+            throw error;
+        }
+    }
+
+    /**
      * Store email headers
      */
     private async storeHeaders(trx: any, emailId: string, headers: any[]): Promise<void> {
