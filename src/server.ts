@@ -75,9 +75,9 @@ const smtpServer = new SMTPServer({
   authOptional: true, // Allow anonymous for virtual email routing
   banner: 'Mailer SMTP Server ',
   secure: false,
-  // key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-  // cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-  // ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+  cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
 
   onConnect(session, callback) {
     logger.info('SMTP client connected', {
