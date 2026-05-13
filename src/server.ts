@@ -4,8 +4,7 @@ import type { Request, Response } from 'express';
 import { createServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import { SMTPServer } from 'smtp-server';
-import type { SMTPServerSession } from 'smtp-server';
-import { Readable } from 'stream';
+import type { SMTPServerSession, SMTPServerDataStream, SMTPServerOptions } from 'smtp-server';
 import db from './config/database';
 import emailParser from './services/emailParser';
 import emailStorage from './services/emailStorage';
@@ -17,6 +16,9 @@ import fs from 'fs';
 declare module 'smtp-server' {
   interface SMTPServerSession {
     inboxId?: string; // ULID is a string
+    virtualEmailId?: string;
+    isVirtualEmail?: boolean;
+    isAnonymous?: boolean;
   }
 }
 
@@ -44,6 +46,7 @@ const httpPort = 3000;
 const smtpPort = parseInt(process.env.SMTP_PORT || '2525', 10);
 /** Inbound MTA port (internet senders use 25). Binding may require root/cap_net_bind_service. */
 const smtpInboundEnabled =
+  process.env.SMTP_INBOUND_ENABLED === 'true' || process.env.SMTP_INBOUND_ENABLED === '1';
 const smtpInboundPort = parseInt(process.env.SMTP_INBOUND_PORT || '25', 10);
 
 io.on('connection', (socket) => {
