@@ -41,7 +41,10 @@ const io = new SocketIOServer(httpServer, {
 });
 
 const httpPort = 3000;
-const smtpPort = parseInt(process.env.SMTP_PORT || '2525');
+const smtpPort = parseInt(process.env.SMTP_PORT || '2525', 10);
+/** Inbound MTA port (internet senders use 25). Binding may require root/cap_net_bind_service. */
+const smtpInboundEnabled =
+const smtpInboundPort = parseInt(process.env.SMTP_INBOUND_PORT || '25', 10);
 
 io.on('connection', (socket) => {
   logger.info('Client connected to WebSocket', { socketId: socket.id });
@@ -63,6 +66,8 @@ app.get('/', (req: Request, res: Response) => {
     status: 'running',
     service: 'Mailer SMTP Server',
     smtpPort,
+    smtpInboundEnabled,
+    ...(smtpInboundEnabled ? { smtpInboundPort } : {}),
     timestamp: new Date().toISOString(),
   });
 });
@@ -117,7 +122,7 @@ const smtpServer = new SMTPServer({
     callback();
   },
 
-  async onRcptTo(address: Readonly<{ address: string; args?: boolean | string | object }>, session: any, callback: (err?: Error | null) => void) {
+  async onRcptTo(address, session, callback) {
     const recipientAddress = address.address.toLowerCase();
     logger.debug('RCPT TO', { address: recipientAddress });
 
@@ -172,7 +177,7 @@ const smtpServer = new SMTPServer({
     }
   },
 
-  async onData(stream: Readable, session: any, callback: (err?: Error | null) => void) {
+  async onData(stream: SMTPServerDataStream, session: SMTPServerSession, callback: (err?: Error | null) => void) {
     try {
       logger.info('📩 Receiving email', {
         sessionId: session.id,
@@ -389,15 +394,36 @@ const smtpServer = new SMTPServer({
     }
   },
 
-  onClose(session) {
+  // smtp-server invokes this with (session) only — see smtp-connection.js setImmediate(() => this._server.onClose(this.session))
+  onClose(session: SMTPServerSession, callback?: (err?: Error | null) => void) {
     logger.info('SMTP client disconnected', { sessionId: session.id });
+    if (typeof callback === 'function') {
+      callback();
+    }
   },
-});
+};
 
-// Start SMTP Server
+const smtpServer = new SMTPServer(smtpServerOptions);
+const smtpInboundServer = new SMTPServer(smtpServerOptions);
+
+// Start SMTP Server(s)
 smtpServer.listen(smtpPort, () => {
   logger.info(`🚀 SMTP server running on port ${smtpPort}`);
 });
+
+if (smtpInboundServer) {
+  smtpInboundServer.listen(smtpInboundPort, () => {
+    logger.info(`🚀 SMTP inbound (MTA) listening on port ${smtpInboundPort}`);
+  });
+  smtpInboundServer.on('error', (err: NodeJS.ErrnoException) => {
+    logger.error('SMTP inbound server error', {
+      message: err.message,
+      code: err.code,
+      port: smtpInboundPort,
+    });
+  });
+}
+
 
 // Start HTTP Server with Socket.IO
 httpServer.listen(httpPort, () => {
@@ -405,13 +431,26 @@ httpServer.listen(httpPort, () => {
   logger.info(`🔌 WebSocket server ready`);
 });
 
+function closeAllSmtpServers(done: () => void) {
+  let remaining = 1 + (smtpInboundServer ? 1 : 0);
+  const onOneClosed = () => {
+    remaining -= 1;
+    if (remaining === 0) {
+      logger.info('All SMTP servers closed');
+      done();
+    }
+  };
+  smtpServer.close(onOneClosed);
+  if (smtpInboundServer) {
+    smtpInboundServer.close(onOneClosed);
+  }
+}
+
 // Graceful shutdown
 process.on('SIGTERM', async () => {
   logger.info('SIGTERM received, shutting down gracefully...');
 
-  smtpServer.close(() => {
-    logger.info('SMTP server closed');
-  });
+  closeAllSmtpServers(() => {});
 
   await db.destroy();
   logger.info('Database connection closed');
@@ -422,9 +461,7 @@ process.on('SIGTERM', async () => {
 process.on('SIGINT', async () => {
   logger.info('SIGINT received, shutting down gracefully...');
 
-  smtpServer.close(() => {
-    logger.info('SMTP server closed');
-  });
+  closeAllSmtpServers(() => {});
 
   await db.destroy();
   logger.info('Database connection closed');

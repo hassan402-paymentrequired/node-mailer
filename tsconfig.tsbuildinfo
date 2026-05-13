@@ -1,0 +1,1 @@
+{"root":["./src/server.ts","./src/config/database.ts","./src/services/emailparser.ts","./src/services/emailstorage.ts","./src/types/email.ts","./src/utils/logger.ts"],"version":"5.9.3"}
