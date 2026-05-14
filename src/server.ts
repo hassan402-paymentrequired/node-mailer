@@ -76,10 +76,8 @@ app.get('/', (req: Request, res: Response) => {
 });
 
 
-// SMTP Server Configuration
-// Note: authOptional is now true to allow virtual email routing by TO address
-// Authentication is still checked in onAuth, but anonymous emails can be routed via onRcptTo
-const smtpServer = new SMTPServer({
+
+const smtpServerOptions: SMTPServerOptions = {
   authOptional: true, // Allow anonymous for virtual email routing
   banner: 'Mailer SMTP Server ',
   secure: false,
