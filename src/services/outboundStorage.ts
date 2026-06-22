@@ -1,0 +1,139 @@
+import db from '../config/database';
+import { ulid } from 'ulid';
+import type { SmtpLogEntry } from '../types/outbound';
+
+const FREE_SENDS_PER_MONTH = parseInt(process.env.MAILVOIDR_FREE_SENDS_PER_MONTH || '100', 10);
+
+function currentMonth(): string {
+  const now = new Date();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+
+  return `${now.getUTCFullYear()}-${month}`;
+}
+
+class SendCreditService {
+  async getFreeRemaining(userId: number): Promise<number> {
+    const month = currentMonth();
+    const usage = await db('send_free_usage')
+      .where({ user_id: userId, month })
+      .first();
+
+    const used = usage?.used_count ?? 0;
+
+    return Math.max(0, FREE_SENDS_PER_MONTH - used);
+  }
+
+  async getPurchasedBalance(userId: number): Promise<number> {
+    const credits = await db('send_credits').where({ user_id: userId }).first();
+
+    return credits?.balance ?? 0;
+  }
+
+  async getTotalAvailable(userId: number): Promise<number> {
+    const [free, purchased] = await Promise.all([
+      this.getFreeRemaining(userId),
+      this.getPurchasedBalance(userId),
+    ]);
+
+    return free + purchased;
+  }
+
+  async canSend(userId: number, count = 1): Promise<boolean> {
+    return (await this.getTotalAvailable(userId)) >= count;
+  }
+
+  async deduct(userId: number, referenceId?: string): Promise<'free' | 'purchased'> {
+    return db.transaction(async (trx) => {
+      const month = currentMonth();
+      let usage = await trx('send_free_usage').where({ user_id: userId, month }).first();
+
+      if (!usage) {
+        const usageId = ulid();
+        await trx('send_free_usage').insert({
+          id: usageId,
+          user_id: userId,
+          month,
+          used_count: 0,
+          created_at: new Date(),
+          updated_at: new Date(),
+        });
+        usage = { used_count: 0 };
+      }
+
+      if (usage.used_count < FREE_SENDS_PER_MONTH) {
+        await trx('send_free_usage')
+          .where({ user_id: userId, month })
+          .increment('used_count', 1)
+          .update({ updated_at: new Date() });
+
+        return 'free';
+      }
+
+      const credits = await trx('send_credits').where({ user_id: userId }).first();
+
+      if (!credits || credits.balance < 1) {
+        throw new Error('Insufficient send credits');
+      }
+
+      await trx('send_credits')
+        .where({ user_id: userId })
+        .decrement('balance', 1)
+        .update({ updated_at: new Date() });
+
+      await trx('send_credit_transactions').insert({
+        id: ulid(),
+        user_id: userId,
+        amount: -1,
+        type: 'deduction',
+        reference_id: referenceId ?? null,
+        description: 'Outbound email send',
+        created_at: new Date(),
+        updated_at: new Date(),
+      });
+
+      return 'purchased';
+    });
+  }
+}
+
+class SmtpLogService {
+  async write(entry: SmtpLogEntry): Promise<void> {
+    await db('smtp_logs').insert({
+      id: ulid(),
+      user_id: entry.userId ?? null,
+      status: entry.status,
+      command: entry.command ?? null,
+      response: entry.response ?? null,
+      ip_address: entry.ipAddress ?? null,
+      error: entry.error ?? null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+  }
+}
+
+class SendingAccountStorage {
+  async authenticate(username?: string, password?: string) {
+    if (!username || !password) {
+      return null;
+    }
+
+    const account = await db('sending_accounts')
+      .where({ username, password, is_active: true })
+      .first('id', 'user_id', 'username');
+
+    if (!account) {
+      return null;
+    }
+
+    return {
+      id: account.id as string,
+      userId: account.user_id as number,
+      username: account.username as string,
+    };
+  }
+}
+
+export const sendCreditService = new SendCreditService();
+export const smtpLogService = new SmtpLogService();
+export const sendingAccountStorage = new SendingAccountStorage();

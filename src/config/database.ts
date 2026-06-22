@@ -1,7 +1,5 @@
 import knex from 'knex';
-import dotenv from 'dotenv';
-
-dotenv.config();
+import '../loadEnv';
 
 const db = knex({
   client: 'mysql2',
@@ -9,7 +7,7 @@ const db = knex({
     host: process.env.DB_HOST || 'localhost',
     port: parseInt(process.env.DB_PORT || '3306'),
     user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || 'hassan',
+    password: process.env.DB_PASSWORD,
     database: process.env.DB_NAME || 'mailer',
   },
   pool: {
