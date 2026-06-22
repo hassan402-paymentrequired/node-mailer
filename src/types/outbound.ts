@@ -1,0 +1,36 @@
+export interface SendingAccountAuth {
+  id: string;
+  userId: number;
+  username: string;
+}
+
+export interface OutboundSendPayload {
+  userId: number;
+  fromAddress: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  html?: string;
+  text?: string;
+  messageId?: string;
+  source: 'smtp' | 'api';
+  ipAddress?: string;
+  emailSendId?: string;
+}
+
+export interface OutboundSendResult {
+  emailSendId: string;
+  messageId: string;
+  returnPath: string;
+  creditsRemaining: number;
+}
+
+export interface SmtpLogEntry {
+  userId?: number;
+  status: 'success' | 'failed';
+  command?: string;
+  response?: string;
+  ipAddress?: string;
+  error?: string;
+}

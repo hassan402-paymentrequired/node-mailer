@@ -1,0 +1,176 @@
+import { SMTPServer } from 'smtp-server';
+import type { SMTPServerSession, SMTPServerDataStream, SMTPServerOptions } from 'smtp-server';
+import emailParser from './services/emailParser';
+import domainValidationService from './services/domainValidationService';
+import outboundSendService from './services/outboundSendService';
+import { sendCreditService, sendingAccountStorage, smtpLogService } from './services/outboundStorage';
+import { extractEmailAddresses, normalizeFromAddress } from './utils/emailAddresses';
+import logger from './utils/logger';
+
+declare module 'smtp-server' {
+  interface SMTPServerSession {
+    sendingUserId?: number;
+    sendingAccountId?: string;
+    outboundFromAddress?: string;
+    outboundRecipients?: string[];
+  }
+}
+
+export function createOutboundSmtpServerOptions(): SMTPServerOptions {
+  return {
+    authOptional: false,
+    banner: 'Mailvoidr Live SMTP',
+    secure: false,
+
+    onConnect(session, callback) {
+      logger.info('Outbound SMTP client connected', {
+        remoteAddress: session.remoteAddress,
+        sessionId: session.id,
+      });
+      callback();
+    },
+
+    async onAuth(auth, session, callback) {
+      if (!auth?.username || !auth?.password) {
+        return callback(new Error('Authentication required'));
+      }
+
+      try {
+        const account = await sendingAccountStorage.authenticate(auth.username, auth.password);
+
+        if (!account) {
+          await smtpLogService.write({
+            status: 'failed',
+            command: 'AUTH',
+            ipAddress: session.remoteAddress,
+            error: 'Invalid live sending credentials',
+          });
+
+          return callback(new Error('Invalid username or password'));
+        }
+
+        session.sendingUserId = account.userId;
+        session.sendingAccountId = account.id;
+
+        return callback(null, { user: { userId: account.userId } });
+      } catch {
+        return callback(new Error('Authentication failed'));
+      }
+    },
+
+    async onMailFrom(address, session, callback) {
+      const fromAddress = normalizeFromAddress(address.address);
+
+      if (!session.sendingUserId) {
+        return callback(new Error('Authentication required'));
+      }
+
+      try {
+        if (!(await domainValidationService.isFromAddressAllowed(session.sendingUserId, fromAddress))) {
+          await smtpLogService.write({
+            userId: session.sendingUserId,
+            status: 'failed',
+            command: 'MAIL FROM',
+            ipAddress: session.remoteAddress,
+            error: `Unverified sender domain: ${fromAddress}`,
+          });
+
+          return callback(new Error('Sender domain is not verified'));
+        }
+
+        if (!(await sendCreditService.canSend(session.sendingUserId))) {
+          await smtpLogService.write({
+            userId: session.sendingUserId,
+            status: 'failed',
+            command: 'MAIL FROM',
+            ipAddress: session.remoteAddress,
+            error: 'Insufficient send credits',
+          });
+
+          return callback(new Error('Insufficient send credits'));
+        }
+
+        session.outboundFromAddress = fromAddress;
+        session.outboundRecipients = [];
+
+        return callback();
+      } catch (error: any) {
+        return callback(new Error(error.message || 'Failed to validate sender'));
+      }
+    },
+
+    async onRcptTo(address, session, callback) {
+      if (!session.sendingUserId) {
+        return callback(new Error('Authentication required'));
+      }
+
+      const recipient = address.address.toLowerCase();
+      session.outboundRecipients = [...(session.outboundRecipients ?? []), recipient];
+
+      try {
+        const suppressed = await domainValidationService.findSuppressedRecipients(
+          session.sendingUserId,
+          [recipient],
+        );
+
+        if (suppressed.length > 0) {
+          return callback(new Error(`Recipient suppressed: ${recipient}`));
+        }
+
+        return callback();
+      } catch (error: any) {
+        return callback(new Error(error.message || 'Failed to validate recipient'));
+      }
+    },
+
+    async onData(stream: SMTPServerDataStream, session: SMTPServerSession, callback) {
+      if (!session.sendingUserId) {
+        return callback(new Error('Authentication required'));
+      }
+
+      try {
+        const parsed = await emailParser.parseEmail(stream);
+        const fromAddress = normalizeFromAddress(parsed.from);
+        const expectedFrom = session.outboundFromAddress;
+
+        if (expectedFrom && fromAddress !== expectedFrom) {
+          return callback(new Error('From address does not match MAIL FROM'));
+        }
+
+        const envelopeRecipients = session.outboundRecipients ?? [];
+        const parsedRecipients = extractEmailAddresses(parsed.to);
+
+        if (envelopeRecipients.length === 0 && parsedRecipients.length === 0) {
+          return callback(new Error('No recipients specified'));
+        }
+
+        await outboundSendService.sendFromParsedEmail(
+          session.sendingUserId,
+          parsed,
+          session.remoteAddress,
+        );
+
+        return callback();
+      } catch (error: any) {
+        logger.error('Outbound SMTP send failed', {
+          userId: session.sendingUserId,
+          error: error.message,
+        });
+
+        return callback(new Error(error.message || 'Failed to send email'));
+      }
+    },
+
+    onClose(session: SMTPServerSession, callback?: (err?: Error | null) => void) {
+      logger.info('Outbound SMTP client disconnected', { sessionId: session.id });
+
+      if (typeof callback === 'function') {
+        callback();
+      }
+    },
+  };
+}
+
+export function createOutboundSmtpServer(): SMTPServer {
+  return new SMTPServer(createOutboundSmtpServerOptions());
+}

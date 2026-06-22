@@ -1,0 +1,167 @@
+import type { Server as SocketIOServer } from 'socket.io';
+import type { SMTPServerSession, SMTPServerDataStream, SMTPServerOptions } from 'smtp-server';
+import { SMTPServer } from 'smtp-server';
+import './types/inboundSmtp';
+import emailParser from './services/emailParser';
+import emailStorage from './services/emailStorage';
+import {
+  deliverBounceEmail,
+  deliverInboxEmail,
+  deliverVirtualEmail,
+  resolveVirtualRecipient,
+} from './services/inboundEmailDelivery';
+import { parseBounceRecipient } from './utils/bounceAddress';
+import logger from './utils/logger';
+import fs from 'fs';
+
+
+export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOptions {
+  return {
+    authOptional: true,
+    banner: 'Mailvoidr SMTP Server ',
+    secure: false,
+
+    key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+  cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+
+    onConnect(session, callback) {
+      logger.info('SMTP client connected', {
+        remoteAddress: session.remoteAddress,
+        sessionId: session.id,
+      });
+      callback();
+    },
+
+    async onAuth(auth, session, callback) {
+      if (process.env.ENVIRONMENT === 'development' || !auth?.username || !auth?.password) {
+        logger.debug('SMTP authentication skipped - will route by TO address');
+        return callback(null, { user: {} });
+      }
+
+      try {
+        const inboxId = await emailStorage.authenticateInbox(auth.username, auth.password);
+
+        if (!inboxId) {
+          return callback(new Error('Invalid username or password'));
+        }
+
+        session.inboxId = inboxId;
+
+        return callback(null, { user: { inboxId } });
+      } catch {
+        return callback(new Error('Authentication failed'));
+      }
+    },
+
+    onMailFrom(address, _session, callback) {
+      logger.debug('MAIL FROM', { address: address.address });
+      callback();
+    },
+
+    async onRcptTo(address, session, callback) {
+      const recipientAddress = address.address.toLowerCase();
+      logger.debug('RCPT TO', { address: recipientAddress });
+
+      try {
+        const bounceRoute = parseBounceRecipient(recipientAddress);
+
+        if (bounceRoute) {
+          session.isBounce = true;
+          session.bounceEmailSendId = bounceRoute.emailSendId;
+
+          logger.info('Bounce VERP address accepted', {
+            recipientAddress,
+            emailSendId: bounceRoute.emailSendId,
+          });
+
+          return callback();
+        }
+
+        if (await resolveVirtualRecipient(recipientAddress, session)) {
+          return callback();
+        }
+
+        if (session.inboxId) {
+          logger.debug('Using authenticated inbox', { inboxId: session.inboxId });
+          return callback();
+        }
+
+        logger.warn('Unknown recipient address', { recipientAddress });
+        return callback(new Error('Unknown recipient address'));
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'Failed to process recipient';
+        logger.error('Error in onRcptTo', { error: message, recipientAddress });
+        return callback(new Error(message));
+      }
+    },
+
+    async onData(
+      stream: SMTPServerDataStream,
+      session: SMTPServerSession,
+      callback: (err?: Error | null) => void,
+    ) {
+      try {
+        logger.info('📩 Receiving email', {
+          sessionId: session.id,
+          remoteAddress: session.remoteAddress,
+        });
+
+        const parsedEmail = await emailParser.parseEmail(stream);
+
+        if (session.isBounce && session.bounceEmailSendId) {
+          await deliverBounceEmail(session.bounceEmailSendId, parsedEmail);
+          return callback();
+        }
+
+        if (!parsedEmail.messageId || !parsedEmail.from || !parsedEmail.to) {
+          logger.error('Invalid email structure', {
+            hasMessageId: !!parsedEmail.messageId,
+            hasFrom: !!parsedEmail.from,
+            hasTo: !!parsedEmail.to,
+          });
+          return callback(new Error('Invalid email format'));
+        }
+
+        if (session.virtualEmailId && session.isVirtualEmail) {
+          await deliverVirtualEmail(session, parsedEmail, io);
+          return callback();
+        }
+
+        if (!session.inboxId) {
+          logger.warn('Email received without valid routing', {
+            sessionId: session.id,
+            hasInboxId: !!session.inboxId,
+            hasVirtualEmailId: !!session.virtualEmailId,
+          });
+          return callback(new Error('No valid routing found for this email'));
+        }
+
+        await deliverInboxEmail(session, parsedEmail, io);
+        callback();
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'Failed to process email';
+        const stack = error instanceof Error ? error.stack : undefined;
+
+        logger.error('❌ Failed to process email', {
+          error: message,
+          stack,
+          sessionId: session.id,
+          inboxId: session.inboxId,
+        });
+        callback(new Error('Failed to process email'));
+      }
+    },
+
+    onClose(session: SMTPServerSession, callback?: (err?: Error | null) => void) {
+      logger.info('SMTP client disconnected', { sessionId: session.id });
+      if (typeof callback === 'function') {
+        callback();
+      }
+    },
+  };
+}
+
+export function createInboundSmtpServer(io: SocketIOServer): SMTPServer {
+  return new SMTPServer(createInboundSmtpServerOptions(io));
+}
