@@ -300,7 +300,7 @@ class OutboundSendService {
       );
 
       try {
-        const transporter = await this.createMxTransporter(recipientDomain);
+        const transporter = await this.createMxTransporter(recipientDomain, dkimDomain);
 
         await transporter.sendMail({
           from: options.fromAddress,
@@ -318,7 +318,6 @@ class OutboundSendService {
           headers: {
             'Return-Path': options.returnPath,
           },
-          ...(dkim ? { dkim } : {}),
         });
 
         transporter.close();
@@ -336,7 +335,7 @@ class OutboundSendService {
     }
   }
 
-  private async createMxTransporter(recipientDomain: string) {
+  private async createMxTransporter(recipientDomain: string, dkimDomain: string) {
     let mxHost: string;
 
     try {
@@ -360,6 +359,7 @@ class OutboundSendService {
       tls: {
         rejectUnauthorized: false,
       },
+      dkim: this.dkimOptions(dkimDomain) ?? undefined, 
     });
   }
 
