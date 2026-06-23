@@ -304,7 +304,7 @@ class OutboundSendService {
             },
           }
         : {}),
-    });
+    } as any);
   }
 
   private async resolveWorkspaceId(userId: number): Promise<string | null> {
