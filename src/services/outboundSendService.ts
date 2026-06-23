@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import dns from 'dns/promises';
 import fs from 'fs';
 import nodemailer from 'nodemailer';
@@ -30,14 +31,62 @@ class OutboundSendService {
     }
 
     try {
-      this.dkimPrivateKey = fs.readFileSync(DKIM_KEY_PATH, 'utf8');
-      logger.info('DKIM private key loaded for outbound sending');
+      const key = fs.readFileSync(DKIM_KEY_PATH, 'utf8').trim();
+
+      if (!this.validateDkimPrivateKey(key)) {
+        logger.error('DKIM private key loaded but failed signing test — mail will not be DKIM signed', {
+          path: DKIM_KEY_PATH,
+          hint: 'Key must be PEM RSA (-----BEGIN RSA PRIVATE KEY----- or -----BEGIN PRIVATE KEY-----)',
+        });
+        this.dkimPrivateKey = null;
+
+        return;
+      }
+
+      this.dkimPrivateKey = key;
+      logger.info('DKIM private key loaded for outbound sending', {
+        path: DKIM_KEY_PATH,
+        selector: DKIM_SELECTOR,
+      });
     } catch (error: any) {
-      logger.warn('Failed to load DKIM private key', { error: error.message });
+      logger.warn('Failed to load DKIM private key', { error: error.message, path: DKIM_KEY_PATH });
     }
   }
 
+  /** Nodemailer silently skips DKIM if crypto.sign fails — validate at startup. */
+  private validateDkimPrivateKey(key: string): boolean {
+    try {
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update('mailvoidr-dkim-check');
+      signer.sign(key, 'base64');
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private dkimOptions(dkimDomain: string) {
+    if (!this.dkimPrivateKey) {
+      return undefined;
+    }
+
+    return {
+      domainName: dkimDomain,
+      keySelector: DKIM_SELECTOR,
+      privateKey: this.dkimPrivateKey,
+    };
+  }
+
   async send(payload: OutboundSendPayload): Promise<OutboundSendResult> {
+    logger.info('[mail.send] Outbound send started', {
+      emailSendId: payload.emailSendId,
+      userId: payload.userId,
+      from: payload.fromAddress,
+      to: payload.to,
+      source: payload.source,
+    });
+
     const fromAddress = normalizeFromAddress(payload.fromAddress);
     const to = payload.to.map((address) => address.toLowerCase());
     const cc = (payload.cc ?? []).map((address) => address.toLowerCase());
@@ -143,7 +192,7 @@ class OutboundSendService {
 
       const creditsRemaining = await sendCreditService.getTotalAvailable(payload.userId);
 
-      logger.info('Outbound email sent', {
+      logger.info('[mail.send] Outbound email sent', {
         emailSendId,
         userId: payload.userId,
         fromAddress,
@@ -158,6 +207,12 @@ class OutboundSendService {
         creditsRemaining,
       };
     } catch (error: any) {
+      logger.error('[mail.send] Outbound send failed', {
+        emailSendId,
+        userId: payload.userId,
+        error: error.message,
+      });
+
       await db('email_sends').where({ id: emailSendId }).update({
         status: 'failed',
         error_message: error.message,
@@ -217,6 +272,18 @@ class OutboundSendService {
     returnPath: string;
   }): Promise<void> {
     const dkimDomain = domainValidationService.dkimSigningDomain(options.fromAddress);
+    const dkim = this.dkimOptions(dkimDomain);
+
+    if (dkim) {
+      logger.info('DKIM signing enabled for delivery', {
+        from: options.fromAddress,
+        dkimDomain,
+        selector: DKIM_SELECTOR,
+      });
+    } else {
+      logger.warn('DKIM signing skipped for delivery', { from: options.fromAddress });
+    }
+
     const uniqueDomains = [
       ...new Set(
         [...options.to, ...options.cc, ...options.bcc].map(
@@ -233,7 +300,7 @@ class OutboundSendService {
       );
 
       try {
-        const transporter = await this.createMxTransporter(recipientDomain, dkimDomain);
+        const transporter = await this.createMxTransporter(recipientDomain);
 
         await transporter.sendMail({
           from: options.fromAddress,
@@ -251,6 +318,7 @@ class OutboundSendService {
           headers: {
             'Return-Path': options.returnPath,
           },
+          ...(dkim ? { dkim } : {}),
         });
 
         transporter.close();
@@ -268,11 +336,7 @@ class OutboundSendService {
     }
   }
 
-  private async createMxTransporter(
-    recipientDomain: string,
-    dkimDomain: string,
-  ) {
-    
+  private async createMxTransporter(recipientDomain: string) {
     let mxHost: string;
 
     try {
@@ -288,13 +352,6 @@ class OutboundSendService {
       throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
     }
 
-    logger.info('Creating MX transporter', {
-  mxHost,
-  dkimDomain,
-  hasDkimKey: !!this.dkimPrivateKey,
-  dkimSelector: DKIM_SELECTOR,
-});
-
     return nodemailer.createTransport({
       host: mxHost,
       port: 25,
@@ -303,15 +360,6 @@ class OutboundSendService {
       tls: {
         rejectUnauthorized: false,
       },
-      ...(this.dkimPrivateKey
-        ? {
-            dkim: {
-              domainName: dkimDomain,
-              keySelector: DKIM_SELECTOR,
-              privateKey: this.dkimPrivateKey,
-            },
-          }
-        : {}),
     });
   }
 

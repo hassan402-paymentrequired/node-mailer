@@ -34,10 +34,28 @@ export function createInternalRelayApp() {
   });
 
   app.post('/relay', authenticateInternal, async (req, res) => {
+    const startedAt = Date.now();
+
     try {
       const { user_id, email_send_id, from, to, cc, bcc, subject, html, text, message_id, reply_to } = req.body;
 
+      logger.info('[mail.send] Internal relay request', {
+        emailSendId: email_send_id,
+        userId: user_id,
+        from,
+        to,
+        hasHtml: Boolean(html),
+        hasText: Boolean(text),
+      });
+
       if (!user_id || !from || !to || !Array.isArray(to) || to.length === 0) {
+        logger.warn('[mail.send] Internal relay validation failed', {
+          emailSendId: email_send_id,
+          userId: user_id,
+          from,
+          to,
+        });
+
         res.status(422).json({ success: false, error: 'user_id, from, and to[] are required' });
 
         return;
@@ -58,6 +76,13 @@ export function createInternalRelayApp() {
         ipAddress: req.ip,
       });
 
+      logger.info('[mail.send] Internal relay success', {
+        emailSendId: result.emailSendId,
+        userId: user_id,
+        messageId: result.messageId,
+        durationMs: Date.now() - startedAt,
+      });
+
       res.status(200).json({
         success: true,
         id: result.emailSendId,
@@ -65,7 +90,10 @@ export function createInternalRelayApp() {
         credits_remaining: result.creditsRemaining,
       });
     } catch (error: any) {
-      logger.error('Internal relay send failed', { error: error.message });
+      logger.error('[mail.send] Internal relay send failed', {
+        error: error.message,
+        durationMs: Date.now() - startedAt,
+      });
 
       const status = error.message?.includes('credits') ? 402 : 422;
 
