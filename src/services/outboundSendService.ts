@@ -272,6 +272,7 @@ class OutboundSendService {
     recipientDomain: string,
     dkimDomain: string,
   ) {
+    
     let mxHost: string;
 
     try {
@@ -286,6 +287,13 @@ class OutboundSendService {
     } catch (error: any) {
       throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
     }
+
+    logger.info('Creating MX transporter', {
+  mxHost,
+  dkimDomain,
+  hasDkimKey: !!this.dkimPrivateKey,
+  dkimSelector: DKIM_SELECTOR,
+});
 
     return nodemailer.createTransport({
       host: mxHost,
