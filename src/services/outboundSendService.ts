@@ -1,6 +1,5 @@
 import dns from 'dns/promises';
 import fs from 'fs';
-import net from 'net';
 import nodemailer from 'nodemailer';
 import db from '../config/database';
 import domainValidationService from './domainValidationService';
@@ -269,34 +268,12 @@ class OutboundSendService {
     }
   }
 
-  /**
-   * Open a TCP connection to the MX host over IPv6.
-   * IPv4 outbound :25 is blocked on our host; nodemailer must not receive a raw IP as `host`
-   * (it triggers invalid DNS lookups). We connect by address and pass the socket + hostname.
-   */
-  private async connectMxOverIpv6(mxHostname: string, port = 25): Promise<{ socket: net.Socket; ipv6: string }> {
-    const normalizedHost = mxHostname.replace(/\.$/, '');
-    const addresses = await dns.resolve6(normalizedHost);
-
-    if (!addresses?.length) {
-      throw new Error(`No IPv6 address found for MX host ${normalizedHost}`);
-    }
-
-    const ipv6 = addresses[0];
-
-    const socket = await new Promise<net.Socket>((resolve, reject) => {
-      const connection = net.connect({ host: ipv6, port, family: 6 });
-      connection.once('connect', () => resolve(connection));
-      connection.once('error', reject);
-    });
-
-    return { socket, ipv6 };
-  }
-
   private async createMxTransporter(
     recipientDomain: string,
     dkimDomain: string,
   ) {
+    let mxHost: string;
+
     try {
       const mxRecords = await dns.resolveMx(recipientDomain);
 
@@ -305,37 +282,29 @@ class OutboundSendService {
       }
 
       mxRecords.sort((a, b) => a.priority - b.priority);
-      const mxHostname = mxRecords[0].exchange.replace(/\.$/, '');
-      const { socket, ipv6 } = await this.connectMxOverIpv6(mxHostname);
-
-      logger.info('MX delivery via IPv6', { recipientDomain, mxHostname, ipv6 });
-
-      return nodemailer.createTransport({
-        host: mxHostname,
-        port: 25,
-        secure: false,
-        name: BOUNCE_DOMAIN,
-        connection: socket,
-        connectionTimeout: 30000,
-        greetingTimeout: 30000,
-        socketTimeout: 60000,
-        tls: {
-          rejectUnauthorized: false,
-          servername: mxHostname,
-        },
-        ...(this.dkimPrivateKey
-          ? {
-              dkim: {
-                domainName: dkimDomain,
-                keySelector: DKIM_SELECTOR,
-                privateKey: this.dkimPrivateKey,
-              },
-            }
-          : {}),
-      });
+      mxHost = mxRecords[0].exchange.replace(/\.$/, '');
     } catch (error: any) {
       throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
     }
+
+    return nodemailer.createTransport({
+      host: mxHost,
+      port: 25,
+      secure: false,
+      name: BOUNCE_DOMAIN,
+      tls: {
+        rejectUnauthorized: false,
+      },
+      ...(this.dkimPrivateKey
+        ? {
+            dkim: {
+              domainName: dkimDomain,
+              keySelector: DKIM_SELECTOR,
+              privateKey: this.dkimPrivateKey,
+            },
+          }
+        : {}),
+    });
   }
 
   private async resolveWorkspaceId(userId: number): Promise<string | null> {
