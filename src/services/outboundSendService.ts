@@ -14,8 +14,6 @@ const BOUNCE_DOMAIN = process.env.BOUNCE_ADDRESS_DOMAIN || 'app.mailvoidr.com';
 const DKIM_SELECTOR = process.env.DKIM_SELECTOR || 'mail';
 const DKIM_KEY_PATH = process.env.DKIM_PRIVATE_KEY_PATH || '';
 
-dns.setDefaultResultOrder('ipv6first');
-
 
 class OutboundSendService {
   private dkimPrivateKey: string | null = null;
