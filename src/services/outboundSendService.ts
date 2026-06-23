@@ -315,7 +315,6 @@ class OutboundSendService {
     let mxHost: string;
   
     try {
-      // Force IPv6 DNS resolution
       const mxRecords = await dns.resolveMx(recipientDomain);
   
       if (!mxRecords?.length) {
@@ -323,9 +322,22 @@ class OutboundSendService {
       }
   
       mxRecords.sort((a, b) => a.priority - b.priority);
-      mxHost = mxRecords[0].exchange;
+      const mxHostname = mxRecords[0].exchange;
   
-      logger.info('MX resolved', { recipientDomain, mxHost });
+      // Resolve to IPv6 address directly
+      try {
+        const ipv6Records = await dns.resolve6(mxHostname);
+        if (ipv6Records?.length) {
+          mxHost = `[${ipv6Records[0]}]`; // nodemailer needs brackets for IPv6
+          logger.info('MX resolved to IPv6', { recipientDomain, mxHostname, mxHost });
+        } else {
+          mxHost = mxHostname;
+        }
+      } catch {
+        // No AAAA record, fall back to hostname
+        mxHost = mxHostname;
+        logger.warn('No IPv6 for MX host, using hostname', { mxHostname });
+      }
     } catch (error: any) {
       throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
     }
