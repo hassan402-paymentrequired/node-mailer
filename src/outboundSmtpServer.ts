@@ -24,8 +24,6 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
     banner: 'Mailvoidr Live SMTP',
     secure: false,
 
-    family: 6,
-
     key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
    cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
    ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
