@@ -291,6 +291,7 @@ class OutboundSendService {
       port: 25,
       secure: false,
       name: BOUNCE_DOMAIN,
+      family: 6,
       tls: {
         rejectUnauthorized: false,
       },

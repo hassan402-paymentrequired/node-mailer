@@ -6,6 +6,8 @@ import outboundSendService from './services/outboundSendService';
 import { sendCreditService, sendingAccountStorage, smtpLogService } from './services/outboundStorage';
 import { extractEmailAddresses, normalizeFromAddress } from './utils/emailAddresses';
 import logger from './utils/logger';
+import fs from 'fs';
+
 
 declare module 'smtp-server' {
   interface SMTPServerSession {
@@ -21,6 +23,10 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
     authOptional: false,
     banner: 'Mailvoidr Live SMTP',
     secure: false,
+
+    key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+   cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+   ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
 
     onConnect(session, callback) {
       logger.info('Outbound SMTP client connected', {
