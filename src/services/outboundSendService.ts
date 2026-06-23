@@ -12,6 +12,7 @@ import { ulid } from 'ulid';
 import { v4 as uuidv4 } from 'uuid';
 
 const BOUNCE_DOMAIN = process.env.BOUNCE_ADDRESS_DOMAIN || 'app.mailvoidr.com';
+const MESSAGE_ID_DOMAIN = (process.env.MAILVOIDR_DOMAIN || 'mailvoidr.com').toLowerCase();
 const DKIM_SELECTOR = process.env.DKIM_SELECTOR || 'mail';
 const DKIM_KEY_PATH = process.env.DKIM_PRIVATE_KEY_PATH || '';
 
@@ -131,7 +132,7 @@ class OutboundSendService {
       throw new Error('Email send already processed');
     }
 
-    const messageId = payload.messageId || existingSend?.message_id || `<${uuidv4()}@${BOUNCE_DOMAIN}>`;
+    const messageId = payload.messageId || existingSend?.message_id || `<${uuidv4()}@${MESSAGE_ID_DOMAIN}>`;
     const returnPath = existingSend?.return_path || `bounce+${emailSendId}@${BOUNCE_DOMAIN}`;
     const workspaceId = existingSend?.workspace_id ?? (await this.resolveWorkspaceId(payload.userId));
     const verifiedDomainId =
