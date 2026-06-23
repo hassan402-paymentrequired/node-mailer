@@ -325,19 +325,19 @@ class OutboundSendService {
       const mxHostname = mxRecords[0].exchange;
   
       // Resolve to IPv6 address directly
-      try {
-        const ipv6Records = await dns.resolve6(mxHostname);
-        if (ipv6Records?.length) {
-          mxHost = `[${ipv6Records[0]}]`; // nodemailer needs brackets for IPv6
-          logger.info('MX resolved to IPv6', { recipientDomain, mxHostname, mxHost });
-        } else {
-          mxHost = mxHostname;
-        }
-      } catch {
-        // No AAAA record, fall back to hostname
-        mxHost = mxHostname;
-        logger.warn('No IPv6 for MX host, using hostname', { mxHostname });
-      }
+      // Resolve to IPv6 address directly
+try {
+  const ipv6Records = await dns.resolve6(mxHostname);
+  if (ipv6Records?.length) {
+    mxHost = ipv6Records[0]; // raw IPv6, no brackets
+    logger.info('MX resolved to IPv6', { recipientDomain, mxHostname, mxHost });
+  } else {
+    mxHost = mxHostname;
+  }
+} catch {
+  mxHost = mxHostname;
+  logger.warn('No IPv6 for MX host, using hostname', { mxHostname });
+}
     } catch (error: any) {
       throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
     }
