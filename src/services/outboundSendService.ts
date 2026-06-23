@@ -14,6 +14,9 @@ const BOUNCE_DOMAIN = process.env.BOUNCE_ADDRESS_DOMAIN || 'app.mailvoidr.com';
 const DKIM_SELECTOR = process.env.DKIM_SELECTOR || 'mail';
 const DKIM_KEY_PATH = process.env.DKIM_PRIVATE_KEY_PATH || '';
 
+dns.setDefaultResultOrder('ipv6first');
+
+
 class OutboundSendService {
   private dkimPrivateKey: string | null = null;
 
@@ -267,31 +270,77 @@ class OutboundSendService {
     }
   }
 
+  // private async createMxTransporter(
+  //   recipientDomain: string,
+  //   dkimDomain: string,
+  // ) {
+  //   let mxHost: string;
+
+  //   try {
+  //     const mxRecords = await dns.resolveMx(recipientDomain);
+
+  //     if (!mxRecords?.length) {
+  //       throw new Error(`No MX records found for ${recipientDomain}`);
+  //     }
+
+  //     mxRecords.sort((a, b) => a.priority - b.priority);
+  //     mxHost = mxRecords[0].exchange;
+  //   } catch (error: any) {
+  //     throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
+  //   }
+
+  //   return nodemailer.createTransport({
+  //     host: mxHost,
+  //     port: 25,
+  //     secure: false,
+  //     name: BOUNCE_DOMAIN,
+  //     family: 6,
+  //     tls: {
+  //       rejectUnauthorized: false,
+  //     },
+  //     ...(this.dkimPrivateKey
+  //       ? {
+  //           dkim: {
+  //             domainName: dkimDomain,
+  //             keySelector: DKIM_SELECTOR,
+  //             privateKey: this.dkimPrivateKey,
+  //           },
+  //         }
+  //       : {}),
+  //   } as any);
+  // }
+
   private async createMxTransporter(
     recipientDomain: string,
     dkimDomain: string,
   ) {
     let mxHost: string;
-
+  
     try {
+      // Force IPv6 DNS resolution
       const mxRecords = await dns.resolveMx(recipientDomain);
-
+  
       if (!mxRecords?.length) {
         throw new Error(`No MX records found for ${recipientDomain}`);
       }
-
+  
       mxRecords.sort((a, b) => a.priority - b.priority);
       mxHost = mxRecords[0].exchange;
+  
+      logger.info('MX resolved', { recipientDomain, mxHost });
     } catch (error: any) {
       throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
     }
-
+  
     return nodemailer.createTransport({
       host: mxHost,
       port: 25,
       secure: false,
       name: BOUNCE_DOMAIN,
       family: 6,
+      connectionTimeout: 30000,
+      greetingTimeout: 30000,
+      socketTimeout: 60000,
       tls: {
         rejectUnauthorized: false,
       },
