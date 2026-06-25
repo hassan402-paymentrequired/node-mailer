@@ -1,6 +1,7 @@
 import db from '../config/database';
 import type { ParsedEmail } from '../types/email';
 import { parseBounceFromEmail } from './bounceParser';
+import { recordEmailSendEvent } from './laravelInternalClient';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
 
@@ -54,6 +55,13 @@ class BounceHandler {
       isHardBounce: bounce.isHardBounce,
       recipient: bouncedRecipient,
       statusCode: bounce.statusCode,
+    });
+
+    await recordEmailSendEvent(emailSendId, 'bounced', {
+      error: errorMessage,
+      recipient: bouncedRecipient,
+      is_hard_bounce: bounce.isHardBounce,
+      status_code: bounce.statusCode ?? null,
     });
   }
 

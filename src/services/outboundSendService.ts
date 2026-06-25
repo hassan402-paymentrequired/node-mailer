@@ -4,6 +4,7 @@ import fs from 'fs';
 import nodemailer from 'nodemailer';
 import db from '../config/database';
 import domainValidationService from './domainValidationService';
+import { recordEmailSendEvent } from './laravelInternalClient';
 import { sendCreditService, smtpLogService } from './outboundStorage';
 import type { OutboundSendPayload, OutboundSendResult } from '../types/outbound';
 import { extractEmailAddresses, normalizeFromAddress } from '../utils/emailAddresses';
@@ -201,6 +202,12 @@ class OutboundSendService {
         messageId,
       });
 
+      if (!payload.emailSendId) {
+        await recordEmailSendEvent(emailSendId, 'queued');
+        await recordEmailSendEvent(emailSendId, 'sent', { message_id: messageId });
+        await recordEmailSendEvent(emailSendId, 'delivered');
+      }
+
       return {
         emailSendId,
         messageId,
@@ -227,6 +234,10 @@ class OutboundSendService {
         ipAddress: payload.ipAddress,
         error: error.message,
       });
+
+      if (!payload.emailSendId) {
+        await recordEmailSendEvent(emailSendId, 'failed', { error: error.message });
+      }
 
       throw error;
     }
