@@ -3,12 +3,23 @@ import { Server as SocketIOServer } from 'socket.io';
 import logger from './utils/logger';
 
 export function createSocketServer(httpServer: HttpServer): SocketIOServer {
+  const allowedOrigins = (process.env.WS_CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: ['*'],
+      origin:
+        allowedOrigins.length > 0
+          ? allowedOrigins
+          : (origin, callback) => {
+              callback(null, origin ?? true);
+            },
       methods: ['GET', 'POST'],
+      credentials: true,
     },
-    transports: ['websocket', 'polling'],
+    transports: ['polling', 'websocket'],
     allowEIO3: true,
   });
 

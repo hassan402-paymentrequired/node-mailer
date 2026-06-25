@@ -57,11 +57,25 @@ if (smtpOutboundServer) {
 
 internalRelayApp.listen(serverEnv.internalRelayPort, () => {
   logger.info(`🔒 Internal relay API listening on port ${serverEnv.internalRelayPort}`);
+}).on('error', (err: NodeJS.ErrnoException) => {
+  logger.error('Internal relay server error (Laravel outbound relay unavailable)', {
+    message: err.message,
+    code: err.code,
+    port: serverEnv.internalRelayPort,
+  });
+});
+
+httpServer.on('error', (err: NodeJS.ErrnoException) => {
+  logger.error('HTTP/WebSocket server error', {
+    message: err.message,
+    code: err.code,
+    port: serverEnv.httpPort,
+  });
 });
 
 httpServer.listen(serverEnv.httpPort, () => {
   logger.info(`🌐 HTTP server running on port ${serverEnv.httpPort}`);
-  logger.info('🔌 WebSocket server ready');
+  logger.info(`🔌 WebSocket (Socket.IO) on ws://127.0.0.1:${serverEnv.httpPort}`);
 });
 
 registerGracefulShutdown([smtpServer, smtpInboundServer, smtpOutboundServer]);

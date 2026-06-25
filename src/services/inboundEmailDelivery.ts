@@ -3,6 +3,7 @@ import type { SMTPServerSession } from 'smtp-server';
 import db from '../config/database';
 import bounceHandler from './bounceHandler';
 import emailStorage from './emailStorage';
+import emailAnalysisService from './emailAnalysisService';
 import { notifyUsersOfNewEmail } from './emailNotificationService';
 import type { ParsedEmail } from '../types/email';
 import logger from '../utils/logger';
@@ -26,6 +27,8 @@ export async function deliverVirtualEmail(
   const virtualEmailId = session.virtualEmailId!;
 
   const emailId = await emailStorage.storeEmailForVirtualAddress(parsedEmail, virtualEmailId);
+
+  await emailAnalysisService.analyzeAndStore(emailId, parsedEmail);
 
   logger.info('✅ Email stored for virtual address', {
     emailId,
@@ -92,6 +95,8 @@ export async function deliverInboxEmail(
   }
 
   const emailId = await emailStorage.storeEmail(parsedEmail, inboxId);
+
+  await emailAnalysisService.analyzeAndStore(emailId, parsedEmail);
 
   logger.info('✅ Email processed successfully', {
     emailId,

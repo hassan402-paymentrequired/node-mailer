@@ -5,7 +5,7 @@ function parseBoolEnv(value: string | undefined): boolean {
 }
 
 export const serverEnv = {
-  httpPort: 3000,
+  httpPort: parseInt(process.env.HTTP_PORT || '3030', 10),
   smtpPort: parseInt(process.env.SMTP_PORT || '2525', 10),
   smtpInboundEnabled: parseBoolEnv(process.env.SMTP_INBOUND_ENABLED),
   smtpInboundPort: parseInt(process.env.SMTP_INBOUND_PORT || '25', 10),
