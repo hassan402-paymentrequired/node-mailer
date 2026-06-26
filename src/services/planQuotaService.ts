@@ -72,12 +72,27 @@ class PlanQuotaService {
     return workspace?.id ?? null;
   }
 
-  async emailQuota(workspaceId: string): Promise<number | null> {
-    const subscription = await db('workspace_subscriptions')
+  private async activeSubscription(workspaceId: string) {
+    return db('workspace_subscriptions')
       .where({ workspace_id: workspaceId })
       .whereIn('status', ['active', 'trialing'])
+      .where('current_period_end', '>', new Date())
       .orderBy('current_period_end', 'desc')
       .first();
+  }
+
+  async emailUsagePeriodStart(workspaceId: string): Promise<Date> {
+    const subscription = await this.activeSubscription(workspaceId);
+
+    if (subscription?.current_period_start) {
+      return new Date(subscription.current_period_start);
+    }
+
+    return startOfUtcMonth();
+  }
+
+  async emailQuota(workspaceId: string): Promise<number | null> {
+    const subscription = await this.activeSubscription(workspaceId);
 
     if (subscription?.monthly_volume) {
       return Number(subscription.monthly_volume);
@@ -94,9 +109,10 @@ class PlanQuotaService {
   }
 
   async monthlyEmailCount(workspaceId: string): Promise<number> {
+    const periodStart = await this.emailUsagePeriodStart(workspaceId);
     const rows = await db('email_sends')
       .where({ workspace_id: workspaceId })
-      .where('created_at', '>=', startOfUtcMonth())
+      .where('created_at', '>=', periodStart)
       .whereNot('status', 'failed')
       .select('to_addresses', 'cc', 'bcc');
 
@@ -153,11 +169,7 @@ class PlanQuotaService {
   }
 
   private async planForWorkspace(workspaceId: string) {
-    const subscription = await db('workspace_subscriptions')
-      .where({ workspace_id: workspaceId })
-      .whereIn('status', ['active', 'trialing'])
-      .orderBy('current_period_end', 'desc')
-      .first();
+    const subscription = await this.activeSubscription(workspaceId);
 
     if (subscription?.plan_id) {
       const subscribedPlan = await db('plans').where({ id: subscription.plan_id }).first();
