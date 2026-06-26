@@ -3,7 +3,8 @@ import type { SMTPServerSession, SMTPServerDataStream, SMTPServerOptions } from 
 import emailParser from './services/emailParser';
 import domainValidationService from './services/domainValidationService';
 import outboundSendService from './services/outboundSendService';
-import { sendCreditService, sendingAccountStorage, smtpLogService } from './services/outboundStorage';
+import planQuotaService from './services/planQuotaService';
+import { sendingAccountStorage, smtpLogService } from './services/outboundStorage';
 import { extractEmailAddresses, normalizeFromAddress } from './utils/emailAddresses';
 import logger from './utils/logger';
 import fs from 'fs';
@@ -84,16 +85,16 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           return callback(new Error('Sender domain is not verified'));
         }
 
-        if (!(await sendCreditService.canSend(session.sendingUserId))) {
+        if (!(await planQuotaService.hasQuotaRemaining(session.sendingUserId))) {
           await smtpLogService.write({
             userId: session.sendingUserId,
             status: 'failed',
             command: 'MAIL FROM',
             ipAddress: session.remoteAddress,
-            error: 'Insufficient send credits',
+            error: 'Monthly email plan limit reached',
           });
 
-          return callback(new Error('Insufficient send credits'));
+          return callback(new Error('Monthly email plan limit reached'));
         }
 
         session.outboundFromAddress = fromAddress;

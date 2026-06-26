@@ -87,7 +87,7 @@ export function createInternalRelayApp() {
         success: true,
         id: result.emailSendId,
         message_id: result.messageId,
-        credits_remaining: result.creditsRemaining,
+        email_usage: result.emailUsage,
       });
     } catch (error: any) {
       logger.error('[mail.send] Internal relay send failed', {
@@ -95,7 +95,7 @@ export function createInternalRelayApp() {
         durationMs: Date.now() - startedAt,
       });
 
-      const status = error.message?.includes('credits') ? 402 : 422;
+      const status = error.message?.includes('plan limit') || error.message?.includes('credits') ? 402 : 422;
 
       res.status(status).json({
         success: false,

@@ -4,8 +4,10 @@ import fs from 'fs';
 import nodemailer from 'nodemailer';
 import db from '../config/database';
 import domainValidationService from './domainValidationService';
+import { applyEmailTracking } from './emailTrackingService';
 import { recordEmailSendEvent } from './laravelInternalClient';
-import { sendCreditService, smtpLogService } from './outboundStorage';
+import planQuotaService from './planQuotaService';
+import { smtpLogService } from './outboundStorage';
 import type { OutboundSendPayload, OutboundSendResult } from '../types/outbound';
 import { extractEmailAddresses, normalizeFromAddress } from '../utils/emailAddresses';
 import logger from '../utils/logger';
@@ -103,19 +105,6 @@ class OutboundSendService {
       throw new Error('Sender domain is not verified');
     }
 
-    if (!(await sendCreditService.canSend(payload.userId))) {
-      throw new Error('Insufficient send credits');
-    }
-
-    const suppressed = await domainValidationService.findSuppressedRecipients(
-      payload.userId,
-      allRecipients,
-    );
-
-    if (suppressed.length > 0) {
-      throw new Error(`Recipient suppressed: ${suppressed.join(', ')}`);
-    }
-
     const emailSendId = payload.emailSendId ?? ulid();
     const existingSend = payload.emailSendId
       ? await db('email_sends').where({ id: emailSendId }).first()
@@ -133,12 +122,38 @@ class OutboundSendService {
       throw new Error('Email send already processed');
     }
 
+    const workspaceId = existingSend?.workspace_id ?? (await planQuotaService.resolveWorkspaceId(payload.userId));
+
+    await planQuotaService.assertCanSend(workspaceId, allRecipients.length);
+
+    const suppressed = await domainValidationService.findSuppressedRecipients(
+      payload.userId,
+      allRecipients,
+    );
+
+    if (suppressed.length > 0) {
+      throw new Error(`Recipient suppressed: ${suppressed.join(', ')}`);
+    }
+
     const messageId = payload.messageId || existingSend?.message_id || `<${uuidv4()}@${MESSAGE_ID_DOMAIN}>`;
     const returnPath = existingSend?.return_path || `bounce+${emailSendId}@${BOUNCE_DOMAIN}`;
-    const workspaceId = existingSend?.workspace_id ?? (await this.resolveWorkspaceId(payload.userId));
     const verifiedDomainId =
       existingSend?.verified_domain_id ??
       (await domainValidationService.findVerifiedDomainId(payload.userId, fromAddress));
+
+    const isSmtpPath = payload.source === 'smtp';
+    const rawHtml = payload.html?.trim() ? payload.html : undefined;
+    const hasHtml = Boolean(rawHtml);
+    const trackOpens = hasHtml;
+    const trackClicks = hasHtml;
+    let htmlForDelivery = rawHtml;
+
+    if (isSmtpPath && hasHtml && (trackOpens || trackClicks)) {
+      htmlForDelivery = applyEmailTracking(emailSendId, rawHtml!, {
+        trackOpens,
+        trackClicks,
+      });
+    }
 
     if (!existingSend) {
       await db('email_sends').insert({
@@ -151,6 +166,10 @@ class OutboundSendService {
         cc: cc.length ? JSON.stringify(cc) : null,
         bcc: bcc.length ? JSON.stringify(bcc) : null,
         subject: payload.subject || '(No Subject)',
+        html_body: isSmtpPath ? (htmlForDelivery ?? null) : null,
+        text_body: isSmtpPath ? (payload.text ?? null) : null,
+        track_opens: isSmtpPath ? trackOpens : false,
+        track_clicks: isSmtpPath ? trackClicks : false,
         status: 'queued',
         message_id: messageId,
         return_path: returnPath,
@@ -160,6 +179,10 @@ class OutboundSendService {
         created_at: new Date(),
         updated_at: new Date(),
       });
+
+      if (isSmtpPath) {
+        await recordEmailSendEvent(emailSendId, 'queued', { source: payload.source });
+      }
     }
 
     try {
@@ -169,17 +192,15 @@ class OutboundSendService {
         cc,
         bcc,
         subject: payload.subject,
-        html: payload.html,
+        html: htmlForDelivery ?? payload.html,
         text: payload.text,
         messageId,
         returnPath,
       });
 
-      await sendCreditService.deduct(payload.userId, emailSendId);
-
       await db('email_sends').where({ id: emailSendId }).update({
         status: 'sent',
-        credits_used: 1,
+        credits_used: allRecipients.length,
         sent_at: new Date(),
         updated_at: new Date(),
       });
@@ -192,7 +213,7 @@ class OutboundSendService {
         ipAddress: payload.ipAddress,
       });
 
-      const creditsRemaining = await sendCreditService.getTotalAvailable(payload.userId);
+      const emailUsage = await planQuotaService.emailUsage(workspaceId);
 
       logger.info('[mail.send] Outbound email sent', {
         emailSendId,
@@ -202,8 +223,7 @@ class OutboundSendService {
         messageId,
       });
 
-      if (!payload.emailSendId) {
-        await recordEmailSendEvent(emailSendId, 'queued');
+      if (isSmtpPath) {
         await recordEmailSendEvent(emailSendId, 'sent', { message_id: messageId });
         await recordEmailSendEvent(emailSendId, 'delivered');
       }
@@ -212,7 +232,7 @@ class OutboundSendService {
         emailSendId,
         messageId,
         returnPath,
-        creditsRemaining,
+        emailUsage,
       };
     } catch (error: any) {
       logger.error('[mail.send] Outbound send failed', {
@@ -235,7 +255,7 @@ class OutboundSendService {
         error: error.message,
       });
 
-      if (!payload.emailSendId) {
+      if (isSmtpPath) {
         await recordEmailSendEvent(emailSendId, 'failed', { error: error.message });
       }
 
@@ -373,18 +393,6 @@ class OutboundSendService {
       },
       dkim: this.dkimOptions(dkimDomain) ?? undefined, 
     });
-  }
-
-  private async resolveWorkspaceId(userId: number): Promise<string | null> {
-    const user = await db('users').where({ id: userId }).first('selected_workspace_id');
-
-    if (user?.selected_workspace_id) {
-      return user.selected_workspace_id as string;
-    }
-
-    const workspace = await db('workspaces').where({ owner_id: userId }).first('id');
-
-    return workspace?.id ?? null;
   }
 }
 

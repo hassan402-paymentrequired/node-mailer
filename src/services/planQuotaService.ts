@@ -1,0 +1,174 @@
+import db from '../config/database';
+
+interface PlanLimits {
+  emails_per_month?: number | null;
+  features?: Record<string, unknown>;
+}
+
+interface EmailUsage {
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+}
+
+function startOfUtcMonth(): Date {
+  const now = new Date();
+
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+}
+
+function parseJsonArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value;
+  }
+
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  return [];
+}
+
+function parseLimits(value: unknown): PlanLimits {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as PlanLimits;
+    } catch {
+      return {};
+    }
+  }
+
+  return (value as PlanLimits) ?? {};
+}
+
+function recipientCount(row: {
+  to_addresses: unknown;
+  cc: unknown;
+  bcc: unknown;
+}): number {
+  return (
+    parseJsonArray(row.to_addresses).length
+    + parseJsonArray(row.cc).length
+    + parseJsonArray(row.bcc).length
+  );
+}
+
+class PlanQuotaService {
+  async resolveWorkspaceId(userId: number): Promise<string | null> {
+    const user = await db('users').where({ id: userId }).first('selected_workspace_id');
+
+    if (user?.selected_workspace_id) {
+      return user.selected_workspace_id as string;
+    }
+
+    const workspace = await db('workspaces').where({ owner_id: userId }).first('id');
+
+    return workspace?.id ?? null;
+  }
+
+  async emailQuota(workspaceId: string): Promise<number | null> {
+    const subscription = await db('workspace_subscriptions')
+      .where({ workspace_id: workspaceId })
+      .whereIn('status', ['active', 'trialing'])
+      .orderBy('current_period_end', 'desc')
+      .first();
+
+    if (subscription?.monthly_volume) {
+      return Number(subscription.monthly_volume);
+    }
+
+    const plan = await this.planForWorkspace(workspaceId);
+    const limits = parseLimits(plan?.limits);
+
+    if (limits.emails_per_month === undefined || limits.emails_per_month === null) {
+      return null;
+    }
+
+    return Number(limits.emails_per_month);
+  }
+
+  async monthlyEmailCount(workspaceId: string): Promise<number> {
+    const rows = await db('email_sends')
+      .where({ workspace_id: workspaceId })
+      .where('created_at', '>=', startOfUtcMonth())
+      .whereNot('status', 'failed')
+      .select('to_addresses', 'cc', 'bcc');
+
+    return rows.reduce((total, row) => total + recipientCount(row), 0);
+  }
+
+  async emailUsage(workspaceId: string | null): Promise<EmailUsage | null> {
+    if (!workspaceId) {
+      return null;
+    }
+
+    const used = await this.monthlyEmailCount(workspaceId);
+    const limit = await this.emailQuota(workspaceId);
+
+    return {
+      used,
+      limit,
+      remaining: limit === null ? null : Math.max(0, limit - used),
+    };
+  }
+
+  async assertCanSend(workspaceId: string | null, recipientCount: number): Promise<void> {
+    if (!workspaceId) {
+      throw new Error('No workspace selected for sending');
+    }
+
+    if (recipientCount < 1) {
+      return;
+    }
+
+    const limit = await this.emailQuota(workspaceId);
+
+    if (limit === null) {
+      return;
+    }
+
+    const used = await this.monthlyEmailCount(workspaceId);
+
+    if (used + recipientCount > limit) {
+      throw new Error('Monthly email plan limit reached');
+    }
+  }
+
+  async hasQuotaRemaining(userId: number): Promise<boolean> {
+    const workspaceId = await this.resolveWorkspaceId(userId);
+
+    if (!workspaceId) {
+      return false;
+    }
+
+    const usage = await this.emailUsage(workspaceId);
+
+    return usage?.remaining === null || (usage?.remaining ?? 0) > 0;
+  }
+
+  private async planForWorkspace(workspaceId: string) {
+    const subscription = await db('workspace_subscriptions')
+      .where({ workspace_id: workspaceId })
+      .whereIn('status', ['active', 'trialing'])
+      .orderBy('current_period_end', 'desc')
+      .first();
+
+    if (subscription?.plan_id) {
+      const subscribedPlan = await db('plans').where({ id: subscription.plan_id }).first();
+
+      if (subscribedPlan) {
+        return subscribedPlan;
+      }
+    }
+
+    return db('plans').where({ slug: 'free', is_active: true }).first();
+  }
+}
+
+export default new PlanQuotaService();

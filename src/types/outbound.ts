@@ -23,7 +23,11 @@ export interface OutboundSendResult {
   emailSendId: string;
   messageId: string;
   returnPath: string;
-  creditsRemaining: number;
+  emailUsage: {
+    used: number;
+    limit: number | null;
+    remaining: number | null;
+  } | null;
 }
 
 export interface SmtpLogEntry {
