@@ -10,6 +10,7 @@ import planQuotaService from './planQuotaService';
 import { smtpLogService } from './outboundStorage';
 import type { OutboundSendPayload, OutboundSendResult } from '../types/outbound';
 import { extractEmailAddresses, normalizeFromAddress } from '../utils/emailAddresses';
+import { formatOutboundDeliveryError } from '../utils/deliveryErrors';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
 import { v4 as uuidv4 } from 'uuid';
@@ -244,15 +245,21 @@ class OutboundSendService {
         emailUsage,
       };
     } catch (error: any) {
+      const deliveryError = formatOutboundDeliveryError(error, {
+        fromAddress,
+        recipientDomain: to[0]?.split('@')[1],
+      });
+
       logger.error('[mail.send] Outbound send failed', {
         emailSendId,
         userId: payload.userId,
-        error: error.message,
+        error: deliveryError,
+        rawError: error.message,
       });
 
       await db('email_sends').where({ id: emailSendId }).update({
         status: 'failed',
-        error_message: error.message,
+        error_message: deliveryError,
         updated_at: new Date(),
       });
 
@@ -261,14 +268,14 @@ class OutboundSendService {
         status: 'failed',
         command: 'SEND',
         ipAddress: payload.ipAddress,
-        error: error.message,
+        error: deliveryError,
       });
 
       if (isSmtpPath) {
-        await recordEmailSendEvent(emailSendId, 'failed', { error: error.message });
+        await recordEmailSendEvent(emailSendId, 'failed', { error: deliveryError });
       }
 
-      throw error;
+      throw new Error(deliveryError);
     }
   }
 
@@ -375,13 +382,19 @@ class OutboundSendService {
         errors.push(error);
         logger.error('MX delivery failed', {
           recipientDomain,
+          fromAddress: options.fromAddress,
           error: error.message,
         });
       }
     }
 
     if (errors.length > 0) {
-      throw errors[0];
+      throw new Error(
+        formatOutboundDeliveryError(errors[0], {
+          fromAddress: options.fromAddress,
+          recipientDomain: uniqueDomains[0],
+        }),
+      );
     }
   }
 

@@ -167,12 +167,14 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
 
         return callback();
       } catch (error: any) {
+        const message = error?.message || 'Failed to send email';
+
         logger.error('Outbound SMTP send failed', {
           userId: session.sendingUserId,
-          error: error.message,
+          error: message,
         });
 
-        return callback(new Error(error.message || 'Failed to send email'));
+        return callback(new Error(message));
       }
     },
 
