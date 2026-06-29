@@ -7,6 +7,7 @@ export interface SendingAccountAuth {
 export interface OutboundSendPayload {
   userId: number;
   fromAddress: string;
+  fromName?: string;
   to: string[];
   cc?: string[];
   bcc?: string[];
@@ -16,6 +17,7 @@ export interface OutboundSendPayload {
   messageId?: string;
   source: 'smtp' | 'api';
   ipAddress?: string;
+  sendingAccountId?: string;
   emailSendId?: string;
 }
 

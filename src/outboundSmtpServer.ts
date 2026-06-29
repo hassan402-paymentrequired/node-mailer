@@ -25,9 +25,9 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
     banner: 'Mailvoidr Live SMTP',
     secure: false,
 
-    key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-   cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-   ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  //   key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+  //  cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+  //  ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
 
     onConnect(session, callback) {
       logger.info('Outbound SMTP client connected', {
@@ -73,16 +73,21 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
       }
 
       try {
-        if (!(await domainValidationService.isFromAddressAllowed(session.sendingUserId, fromAddress))) {
+        if (!(await domainValidationService.isFromAddressAllowed(
+          session.sendingUserId,
+          fromAddress,
+          session.remoteAddress,
+          session.sendingAccountId,
+        ))) {
           await smtpLogService.write({
             userId: session.sendingUserId,
             status: 'failed',
             command: 'MAIL FROM',
             ipAddress: session.remoteAddress,
-            error: `Unverified sender domain: ${fromAddress}`,
+            error: 'Sender domain is not verified and IP is not whitelisted',
           });
 
-          return callback(new Error('Sender domain is not verified'));
+          return callback(new Error('Sender domain is not verified. Verify your domain or whitelist your server IP.'));
         }
 
         if (!(await planQuotaService.hasQuotaRemaining(session.sendingUserId))) {
@@ -155,6 +160,7 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           session.sendingUserId,
           parsed,
           session.remoteAddress,
+          session.sendingAccountId,
         );
 
         return callback();

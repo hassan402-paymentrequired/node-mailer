@@ -37,7 +37,7 @@ export function createInternalRelayApp() {
     const startedAt = Date.now();
 
     try {
-      const { user_id, email_send_id, from, to, cc, bcc, subject, html, text, message_id, reply_to } = req.body;
+      const { user_id, email_send_id, from, from_name, to, cc, bcc, subject, html, text, message_id, reply_to } = req.body;
 
       logger.info('[mail.send] Internal relay request', {
         emailSendId: email_send_id,
@@ -65,6 +65,7 @@ export function createInternalRelayApp() {
         userId: Number(user_id),
         emailSendId: email_send_id,
         fromAddress: from,
+        fromName: from_name,
         to,
         cc,
         bcc,

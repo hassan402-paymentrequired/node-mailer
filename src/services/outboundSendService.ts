@@ -101,14 +101,21 @@ class OutboundSendService {
       throw new Error('Invalid from or to address');
     }
 
-    if (!(await domainValidationService.isFromAddressAllowed(payload.userId, fromAddress))) {
-      throw new Error('Sender domain is not verified');
-    }
-
     const emailSendId = payload.emailSendId ?? ulid();
     const existingSend = payload.emailSendId
       ? await db('email_sends').where({ id: emailSendId }).first()
       : null;
+
+    if (!existingSend) {
+      if (!(await domainValidationService.isFromAddressAllowed(
+        payload.userId,
+        fromAddress,
+        payload.ipAddress,
+        payload.sendingAccountId,
+      ))) {
+        throw new Error('Sender domain is not verified. Verify your domain or whitelist your server IP.');
+      }
+    }
 
     if (payload.emailSendId && !existingSend) {
       throw new Error('Email send record not found');
@@ -187,7 +194,9 @@ class OutboundSendService {
 
     try {
       await this.deliver({
+        userId: payload.userId,
         fromAddress,
+        fromName: payload.fromName,
         to,
         cc,
         bcc,
@@ -276,6 +285,7 @@ class OutboundSendService {
       messageId: string;
     },
     ipAddress?: string,
+    sendingAccountId?: string,
   ): Promise<OutboundSendResult> {
     return this.send({
       userId,
@@ -289,11 +299,14 @@ class OutboundSendService {
       messageId: parsed.messageId,
       source: 'smtp',
       ipAddress,
+      sendingAccountId,
     });
   }
 
   private async deliver(options: {
+    userId: number;
     fromAddress: string;
+    fromName?: string;
     to: string[];
     cc: string[];
     bcc: string[];
@@ -303,7 +316,10 @@ class OutboundSendService {
     messageId: string;
     returnPath: string;
   }): Promise<void> {
-    const dkimDomain = domainValidationService.dkimSigningDomain(options.fromAddress);
+    const dkimDomain = await domainValidationService.resolveDkimSigningDomain(
+      options.userId,
+      options.fromAddress,
+    );
     const dkim = this.dkimOptions(dkimDomain);
 
     if (dkim) {
@@ -335,7 +351,9 @@ class OutboundSendService {
         const transporter = await this.createMxTransporter(recipientDomain, dkimDomain);
 
         await transporter.sendMail({
-          from: options.fromAddress,
+          from: options.fromName
+            ? { name: options.fromName, address: options.fromAddress }
+            : options.fromAddress,
           to: options.to.filter((address) => address.split('@')[1] === recipientDomain),
           cc: options.cc.filter((address) => address.split('@')[1] === recipientDomain),
           bcc: options.bcc.filter((address) => address.split('@')[1] === recipientDomain),

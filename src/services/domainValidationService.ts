@@ -1,4 +1,5 @@
 import db from '../config/database';
+import ipWhitelistService from './ipWhitelistService';
 import { extractDomainFromAddress } from '../utils/emailAddresses';
 
 const MAILVOIDR_DOMAIN = (process.env.MAILVOIDR_DOMAIN || 'mailvoidr.com').toLowerCase();
@@ -10,11 +11,28 @@ class DomainValidationService {
     return domain === MAILVOIDR_DOMAIN || domain.endsWith(`.${MAILVOIDR_DOMAIN}`);
   }
 
-  async isFromAddressAllowed(userId: number, fromAddress: string): Promise<boolean> {
+  async isFromAddressAllowed(
+    userId: number,
+    fromAddress: string,
+    clientIp?: string | null,
+    sendingAccountId?: string | null,
+  ): Promise<boolean> {
     if (this.isMailvoidrSubdomain(fromAddress)) {
       return true;
     }
 
+    if (await this.hasVerifiedDomain(userId, fromAddress)) {
+      return true;
+    }
+
+    if (sendingAccountId && clientIp) {
+      return ipWhitelistService.isWhitelisted(sendingAccountId, clientIp);
+    }
+
+    return false;
+  }
+
+  private async hasVerifiedDomain(userId: number, fromAddress: string): Promise<boolean> {
     const domain = extractDomainFromAddress(fromAddress);
 
     if (!domain) {
@@ -78,6 +96,20 @@ class DomainValidationService {
       .first('id');
 
     return record?.id ?? null;
+  }
+
+  async resolveDkimSigningDomain(userId: number, fromAddress: string): Promise<string> {
+    if (this.isMailvoidrSubdomain(fromAddress)) {
+      return MAILVOIDR_DOMAIN;
+    }
+
+    const verified = await this.findVerifiedDomainId(userId, fromAddress);
+
+    if (verified) {
+      return extractDomainFromAddress(fromAddress);
+    }
+
+    return MAILVOIDR_DOMAIN;
   }
 
   dkimSigningDomain(fromAddress: string): string {

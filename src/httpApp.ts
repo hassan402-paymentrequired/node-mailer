@@ -13,7 +13,14 @@ export function createHttpApp() {
       smtpInboundEnabled: serverEnv.smtpInboundEnabled,
       smtpOutboundEnabled: serverEnv.smtpOutboundEnabled,
       ...(serverEnv.smtpInboundEnabled ? { smtpInboundPort: serverEnv.smtpInboundPort } : {}),
-      ...(serverEnv.smtpOutboundEnabled ? { smtpOutboundPort: serverEnv.smtpOutboundPort } : {}),
+      ...(serverEnv.smtpOutboundEnabled
+        ? {
+            smtpOutboundPort: serverEnv.smtpOutboundPort,
+            ...(serverEnv.smtpOutboundAltPorts.length
+              ? { smtpOutboundAltPorts: serverEnv.smtpOutboundAltPorts }
+              : {}),
+          }
+        : {}),
       internalRelayPort: serverEnv.internalRelayPort,
       timestamp: new Date().toISOString(),
     });

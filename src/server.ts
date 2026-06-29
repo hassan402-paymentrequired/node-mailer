@@ -16,7 +16,9 @@ const io = createSocketServer(httpServer);
 
 const smtpServer = createInboundSmtpServer(io);
 const smtpInboundServer = serverEnv.smtpInboundEnabled ? createInboundSmtpServer(io) : null;
-const smtpOutboundServer = serverEnv.smtpOutboundEnabled ? createOutboundSmtpServer() : null;
+const smtpOutboundServers = serverEnv.smtpOutboundEnabled
+  ? [createOutboundSmtpServer(), ...serverEnv.smtpOutboundAltPorts.map(() => createOutboundSmtpServer())]
+  : [];
 const internalRelayApp = createInternalRelayApp();
 
 function listenSmtpServer(
@@ -47,12 +49,20 @@ if (smtpInboundServer) {
   );
 }
 
-if (smtpOutboundServer) {
+if (smtpOutboundServers.length > 0) {
   listenSmtpServer(
-    smtpOutboundServer,
+    smtpOutboundServers[0],
     serverEnv.smtpOutboundPort,
     `📤 Outbound live SMTP listening on port ${serverEnv.smtpOutboundPort}`,
   );
+
+  serverEnv.smtpOutboundAltPorts.forEach((port, index) => {
+    listenSmtpServer(
+      smtpOutboundServers[index + 1],
+      port,
+      `📤 Outbound live SMTP (alternate) listening on port ${port}`,
+    );
+  });
 }
 
 internalRelayApp.listen(serverEnv.internalRelayPort, () => {
@@ -78,4 +88,4 @@ httpServer.listen(serverEnv.httpPort, () => {
   logger.info(`🔌 WebSocket (Socket.IO) on ws://127.0.0.1:${serverEnv.httpPort}`);
 });
 
-registerGracefulShutdown([smtpServer, smtpInboundServer, smtpOutboundServer]);
+registerGracefulShutdown([smtpServer, smtpInboundServer, ...smtpOutboundServers]);
