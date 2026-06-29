@@ -11,8 +11,11 @@ import {
   resolveVirtualRecipient,
 } from './services/inboundEmailDelivery';
 import { parseBounceRecipient } from './utils/bounceAddress';
+import { loadSmtpTlsOptions } from './config/smtpTlsOptions';
 import logger from './utils/logger';
 import fs from 'fs';
+
+
 
 
 export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOptions {
@@ -21,9 +24,11 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
     banner: 'Mailvoidr SMTP Server ',
     secure: false,
 
-  //   key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-  // cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-  // ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+    key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
+    cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+    ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+
+    ...loadSmtpTlsOptions(),
 
     onConnect(session, callback) {
       logger.info('SMTP client connected', {
