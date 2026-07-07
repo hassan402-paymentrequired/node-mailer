@@ -11,6 +11,10 @@ import {
   resolveVirtualRecipient,
 } from './services/inboundEmailDelivery';
 import { parseBounceRecipient } from './utils/bounceAddress';
+import {
+  isLiveUsername,
+  liveCredentialsOnSandboxPortMessage,
+} from './utils/smtpCredentialHints';
 import logger from './utils/logger';
 import fs from 'fs';
 
@@ -20,7 +24,7 @@ import fs from 'fs';
 export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOptions {
   return {
     authOptional: true,
-    banner: 'Mailvoidr SMTP Server ',
+    banner: 'Mailvoidr Sandbox SMTP',
     secure: false,
 
     key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
@@ -45,7 +49,11 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
         const inboxId = await emailStorage.authenticateInbox(auth.username, auth.password);
 
         if (!inboxId) {
-          return callback(new Error('Invalid username or password'));
+          const authError = isLiveUsername(auth.username)
+            ? liveCredentialsOnSandboxPortMessage()
+            : 'Invalid username or password for sandbox inbox (port 587). Check credentials in Dashboard → SMTP → Test tab.';
+
+          return callback(new Error(authError));
         }
 
         session.inboxId = inboxId;

@@ -6,6 +6,10 @@ import outboundSendService from './services/outboundSendService';
 import planQuotaService from './services/planQuotaService';
 import { sendingAccountStorage, smtpLogService } from './services/outboundStorage';
 import { extractEmailAddresses, normalizeFromAddress } from './utils/emailAddresses';
+import {
+  isSandboxUsername,
+  sandboxCredentialsOnLivePortMessage,
+} from './utils/smtpCredentialHints';
 import logger from './utils/logger';
 import fs from 'fs';
 
@@ -48,14 +52,18 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
         const account = await sendingAccountStorage.authenticate(auth.username, auth.password);
 
         if (!account) {
+          const authError = isSandboxUsername(auth.username)
+            ? sandboxCredentialsOnLivePortMessage()
+            : 'Invalid username or password for live SMTP (port 2525). Use live_* credentials from Dashboard → SMTP → Live tab.';
+
           await smtpLogService.write({
             status: 'failed',
             command: 'AUTH',
             ipAddress: session.remoteAddress,
-            error: 'Invalid live sending credentials',
+            error: authError,
           });
 
-          return callback(new Error('Invalid username or password'));
+          return callback(new Error(authError));
         }
 
         session.sendingUserId = account.userId;
