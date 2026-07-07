@@ -5,7 +5,7 @@ import { serverEnv } from './config/serverEnv';
 export function createHttpApp() {
   const app = express();
 
-  app.get('/', (_req: Request, res: Response) => {
+  app.get('/health-check', (_req: Request, res: Response) => {
     res.json({
       status: 'running',
       service: 'Mailer SMTP Server',
