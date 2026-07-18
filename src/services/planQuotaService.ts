@@ -2,6 +2,7 @@ import db from '../config/database';
 
 interface PlanLimits {
   emails_per_month?: number | null;
+  sandbox_messages_per_month?: number | null;
   features?: Record<string, unknown>;
 }
 
@@ -166,6 +167,58 @@ class PlanQuotaService {
     const usage = await this.emailUsage(workspaceId);
 
     return usage?.remaining === null || (usage?.remaining ?? 0) > 0;
+  }
+
+  async sandboxMessageQuota(workspaceId: string): Promise<number | null> {
+    const plan = await this.planForWorkspace(workspaceId);
+    const limits = parseLimits(plan?.limits);
+
+    if (limits.sandbox_messages_per_month === undefined || limits.sandbox_messages_per_month === null) {
+      return null;
+    }
+
+    return Number(limits.sandbox_messages_per_month);
+  }
+
+  async monthlySandboxMessageCount(workspaceId: string): Promise<number> {
+    const periodStart = await this.emailUsagePeriodStart(workspaceId);
+    const inboxIds = await db('inboxes')
+      .where({ workspace_id: workspaceId })
+      .pluck('id');
+
+    if (!inboxIds.length) {
+      return 0;
+    }
+
+    const row = await db('emails')
+      .whereIn('inbox_id', inboxIds)
+      .where('created_at', '>=', periodStart)
+      .count('* as count')
+      .first();
+
+    return Number(row?.count ?? 0);
+  }
+
+  async assertCanCaptureSandbox(workspaceId: string | null, messageCount = 1): Promise<void> {
+    if (!workspaceId) {
+      return;
+    }
+
+    if (messageCount < 1) {
+      return;
+    }
+
+    const limit = await this.sandboxMessageQuota(workspaceId);
+
+    if (limit === null) {
+      return;
+    }
+
+    const used = await this.monthlySandboxMessageCount(workspaceId);
+
+    if (used + messageCount > limit) {
+      throw new Error('Monthly sandbox testing plan limit reached');
+    }
   }
 
   private async planForWorkspace(workspaceId: string) {

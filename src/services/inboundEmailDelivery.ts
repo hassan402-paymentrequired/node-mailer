@@ -5,6 +5,7 @@ import bounceHandler from './bounceHandler';
 import emailStorage from './emailStorage';
 import emailAnalysisService from './emailAnalysisService';
 import { notifyUsersOfNewEmail } from './emailNotificationService';
+import planQuotaService from './planQuotaService';
 import type { ParsedEmail } from '../types/email';
 import logger from '../utils/logger';
 
@@ -94,6 +95,15 @@ export async function deliverInboxEmail(
     throw new Error('Invalid inbox configuration');
   }
 
+  const inbox = await db('inboxes')
+    .where('id', inboxId)
+    .select('user_id', 'workspace_id')
+    .first();
+
+  if (inbox?.workspace_id) {
+    await planQuotaService.assertCanCaptureSandbox(String(inbox.workspace_id));
+  }
+
   const emailId = await emailStorage.storeEmail(parsedEmail, inboxId);
 
   await emailAnalysisService.analyzeAndStore(emailId, parsedEmail);
@@ -104,11 +114,6 @@ export async function deliverInboxEmail(
     subject: parsedEmail.subject,
     size: parsedEmail.size,
   });
-
-  const inbox = await db('inboxes')
-    .where('id', inboxId)
-    .select('user_id', 'workspace_id')
-    .first();
 
   if (inbox) {
     await notifyUsersOfNewEmail(io, {
