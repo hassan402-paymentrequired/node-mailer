@@ -12,6 +12,13 @@ interface EmailUsage {
   remaining: number | null;
 }
 
+/** Free-plan burst limit. Paid is unlimited. Set env to 0 to disable. */
+function freeSendsPerMinute(): number {
+  const parsed = parseInt(process.env.MAILVOIDR_FREE_SENDS_PER_MINUTE || '5', 10);
+
+  return Number.isFinite(parsed) ? parsed : 5;
+}
+
 function startOfUtcMonth(): Date {
   const now = new Date();
 
@@ -111,10 +118,10 @@ class PlanQuotaService {
 
   async monthlyEmailCount(workspaceId: string): Promise<number> {
     const periodStart = await this.emailUsagePeriodStart(workspaceId);
+    // Count every attempt (including failed) so failed deliveries cannot free quota.
     const rows = await db('email_sends')
       .where({ workspace_id: workspaceId })
       .where('created_at', '>=', periodStart)
-      .whereNot('status', 'failed')
       .select('to_addresses', 'cc', 'bcc');
 
     return rows.reduce((total, row) => total + recipientCount(row), 0);
@@ -154,6 +161,62 @@ class PlanQuotaService {
 
     if (used + recipientCount > limit) {
       throw new Error('Monthly email plan limit reached');
+    }
+  }
+
+  async isFreePlan(workspaceId: string | null): Promise<boolean> {
+    if (!workspaceId) {
+      return true;
+    }
+
+    const plan = await this.planForWorkspace(workspaceId);
+
+    return !plan || plan.slug === 'free';
+  }
+
+  async hasFeature(workspaceId: string | null, feature: string): Promise<boolean> {
+    if (!workspaceId) {
+      return false;
+    }
+
+    const plan = await this.planForWorkspace(workspaceId);
+    const limits = parseLimits(plan?.limits);
+
+    return limits.features?.[feature] === true;
+  }
+
+  /**
+   * Free-plan only. Counts email_sends created in the last 60s (any source).
+   * Used for direct SMTP submissions — Laravel relay skips this (existing row).
+   */
+  async assertSendRateLimit(workspaceId: string | null): Promise<void> {
+    if (!workspaceId) {
+      return;
+    }
+
+    const perMinute = freeSendsPerMinute();
+
+    if (perMinute <= 0) {
+      return;
+    }
+
+    if (!(await this.isFreePlan(workspaceId))) {
+      return;
+    }
+
+    const since = new Date(Date.now() - 60_000);
+    const row = await db('email_sends')
+      .where({ workspace_id: workspaceId })
+      .where('created_at', '>=', since)
+      .count('* as count')
+      .first();
+
+    const used = Number(row?.count ?? 0);
+
+    if (used >= perMinute) {
+      throw new Error(
+        `Free plan send rate limit reached (${perMinute}/minute). Slow down or upgrade.`,
+      );
     }
   }
 

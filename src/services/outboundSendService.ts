@@ -132,6 +132,12 @@ class OutboundSendService {
 
     const workspaceId = existingSend?.workspace_id ?? (await planQuotaService.resolveWorkspaceId(payload.userId));
 
+    // New SMTP submissions only — Laravel dashboard/API relay already rate-limited
+    // and arrives with an existing email_sends row.
+    if (!existingSend) {
+      await planQuotaService.assertSendRateLimit(workspaceId);
+    }
+
     await planQuotaService.assertCanSend(workspaceId, allRecipients.length);
 
     const suppressed = await domainValidationService.findSuppressedRecipients(
@@ -152,8 +158,11 @@ class OutboundSendService {
     const isSmtpPath = payload.source === 'smtp';
     const rawHtml = payload.html?.trim() ? payload.html : undefined;
     const hasHtml = Boolean(rawHtml);
-    const trackOpens = hasHtml;
-    const trackClicks = hasHtml;
+    const trackingEntitled = isSmtpPath && hasHtml
+      ? await planQuotaService.hasFeature(workspaceId, 'tracking')
+      : false;
+    const trackOpens = hasHtml && trackingEntitled;
+    const trackClicks = hasHtml && trackingEntitled;
     let htmlForDelivery = rawHtml;
 
     if (isSmtpPath && hasHtml && (trackOpens || trackClicks)) {

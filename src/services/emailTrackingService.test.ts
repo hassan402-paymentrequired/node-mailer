@@ -45,6 +45,23 @@ describe('applyEmailTracking', () => {
     expect(html).toContain('href="https://track.test/t/c/existing"');
   });
 
+  it('only wraps http/https links, skipping other schemes like ftp', () => {
+    const html = applyEmailTracking(
+      '01TEST',
+      '<a href="ftp://files.example.com/x">FTP</a><a href="https://example.com/page">Go</a>',
+      {
+        trackOpens: false,
+        trackClicks: true,
+        baseUrl,
+        signingKey,
+      },
+    );
+
+    expect(html).toContain('href="ftp://files.example.com/x"');
+    expect(html).toContain('https://track.test/t/c/');
+    expect(html).not.toContain('href="https://example.com/page"');
+  });
+
   it('returns html unchanged when tracking is disabled', () => {
     const source = '<p>Plain</p>';
 

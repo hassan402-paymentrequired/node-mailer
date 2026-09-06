@@ -18,6 +18,7 @@ function resolveTrackingBaseUrl(): string {
   const raw =
     process.env.MAILVOIDR_TRACKING_URL ||
     process.env.TRACKING_BASE_URL ||
+    process.env.FRONTEND_URL ||
     process.env.LARAVEL_INTERNAL_URL ||
     process.env.APP_URL ||
     'http://127.0.0.1:8000';
@@ -46,10 +47,17 @@ function resolveSigningKey(): string {
   return appKey;
 }
 
+function resolveTrackingTtlSeconds(): number {
+  const days = parseInt(process.env.MAILVOIDR_TRACKING_TOKEN_TTL_DAYS || '60', 10);
+  const safeDays = Number.isFinite(days) && days > 0 ? days : 60;
+
+  return safeDays * 24 * 60 * 60;
+}
+
 function sign(payload: Omit<TrackingPayload, 'exp'>, signingKey: string): string {
   const body: TrackingPayload = {
     ...payload,
-    exp: Math.floor(Date.now() / 1000) + 2 * 365 * 24 * 60 * 60,
+    exp: Math.floor(Date.now() / 1000) + resolveTrackingTtlSeconds(),
   };
 
   const encoded = Buffer.from(JSON.stringify(body))
@@ -98,7 +106,7 @@ function isTrackableUrl(url: string, trackingBase: string): boolean {
     return false;
   }
 
-  if (['mailto', 'tel', 'javascript', 'data'].includes(parsed.protocol.replace(':', ''))) {
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
     return false;
   }
 
