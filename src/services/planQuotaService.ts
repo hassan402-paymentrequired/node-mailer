@@ -3,6 +3,7 @@ import db from '../config/database';
 interface PlanLimits {
   emails_per_month?: number | null;
   sandbox_messages_per_month?: number | null;
+  sends_per_minute?: number | null;
   features?: Record<string, unknown>;
 }
 
@@ -10,13 +11,6 @@ interface EmailUsage {
   used: number;
   limit: number | null;
   remaining: number | null;
-}
-
-/** Free-plan burst limit. Paid is unlimited. Set env to 0 to disable. */
-function freeSendsPerMinute(): number {
-  const parsed = parseInt(process.env.MAILVOIDR_FREE_SENDS_PER_MINUTE || '5', 10);
-
-  return Number.isFinite(parsed) ? parsed : 5;
 }
 
 function startOfUtcMonth(): Date {
@@ -164,16 +158,6 @@ class PlanQuotaService {
     }
   }
 
-  async isFreePlan(workspaceId: string | null): Promise<boolean> {
-    if (!workspaceId) {
-      return true;
-    }
-
-    const plan = await this.planForWorkspace(workspaceId);
-
-    return !plan || plan.slug === 'free';
-  }
-
   async hasFeature(workspaceId: string | null, feature: string): Promise<boolean> {
     if (!workspaceId) {
       return false;
@@ -186,22 +170,28 @@ class PlanQuotaService {
   }
 
   /**
-   * Free-plan only. Counts email_sends created in the last 60s (any source).
-   * Used for direct SMTP submissions — Laravel relay skips this (existing row).
+   * Counts email_sends created in the last 60s (any source) against the workspace's
+   * plan.limits.sends_per_minute. Only called for direct SMTP submissions — the
+   * relay path (dashboard/API) is gated upstream by Laravel's per-plan rate limiters
+   * before a request ever reaches this service.
    */
   async assertSendRateLimit(workspaceId: string | null): Promise<void> {
     if (!workspaceId) {
       return;
     }
 
-    const perMinute = freeSendsPerMinute();
+    const plan = await this.planForWorkspace(workspaceId);
+    const limits = parseLimits(plan?.limits);
+    const perMinute = limits.sends_per_minute;
 
-    if (perMinute <= 0) {
-      return;
+    if (perMinute === undefined || perMinute === null) {
+      return; // unlimited for this plan
     }
 
-    if (!(await this.isFreePlan(workspaceId))) {
-      return;
+    const numericLimit = Number(perMinute);
+
+    if (!Number.isFinite(numericLimit) || numericLimit <= 0) {
+      return; // 0/invalid = rate limiting disabled for this plan
     }
 
     const since = new Date(Date.now() - 60_000);
@@ -213,9 +203,9 @@ class PlanQuotaService {
 
     const used = Number(row?.count ?? 0);
 
-    if (used >= perMinute) {
+    if (used >= numericLimit) {
       throw new Error(
-        `Free plan send rate limit reached (${perMinute}/minute). Slow down or upgrade.`,
+        `Send rate limit reached (${numericLimit}/minute) for the ${plan?.slug ?? 'current'} plan. Slow down or upgrade.`,
       );
     }
   }
