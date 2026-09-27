@@ -42,3 +42,18 @@ describe('internal relay /relay', () => {
     expect(send.mock.calls[0][0].replyTo).toBeUndefined();
   });
 });
+
+describe('internal relay deferrals', () => {
+  it('answers 503 retryable when delivery was deferred', async () => {
+    const { DeliveryDeferredError } = await import('./utils/deliveryErrors');
+    send.mockRejectedValueOnce(new DeliveryDeferredError('451 try later'));
+
+    const res = await request(createInternalRelayApp())
+      .post('/relay')
+      .set('Authorization', 'Bearer test-relay-secret')
+      .send({ user_id: 1, from: 'a@example.com', to: ['b@example.com'] });
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ success: false, retryable: true, error: '451 try later' });
+  });
+});

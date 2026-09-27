@@ -115,3 +115,42 @@ function summarizeProviderResponse(raw: string): string {
 
   return `${normalized.slice(0, 217)}...`;
 }
+
+/** Network / DNS failures that usually clear up on their own. */
+const TRANSIENT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNECTION',
+  'ESOCKET',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EDNS',
+  'ETIMEOUT',
+  'ESERVFAIL',
+  'EAI_AGAIN',
+]);
+
+/**
+ * True when the recipient side said "try again later" (4xx) or never answered.
+ * 5xx replies and anything unrecognised are treated as permanent.
+ */
+export function isTransientDeliveryError(error: unknown): boolean {
+  const { responseCode, code } = (error ?? {}) as { responseCode?: number; code?: string };
+
+  if (typeof responseCode === 'number') {
+    return responseCode >= 400 && responseCode < 500;
+  }
+
+  return typeof code === 'string' && TRANSIENT_ERROR_CODES.has(code);
+}
+
+/** Every failing domain was a temporary failure — the send should be retried later. */
+export class DeliveryDeferredError extends Error {
+  readonly responseCode = 451;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'DeliveryDeferredError';
+  }
+}

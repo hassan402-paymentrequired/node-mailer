@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import outboundSendService from './services/outboundSendService';
+import { DeliveryDeferredError } from './utils/deliveryErrors';
 import logger from './utils/logger';
 
 const INTERNAL_RELAY_SECRET = process.env.INTERNAL_RELAY_SECRET || '';
@@ -92,6 +93,17 @@ export function createInternalRelayApp() {
         email_usage: result.emailUsage,
       });
     } catch (error: any) {
+      if (error instanceof DeliveryDeferredError) {
+        logger.warn('[mail.send] Internal relay send deferred', {
+          error: error.message,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(503).json({ success: false, retryable: true, error: error.message });
+
+        return;
+      }
+
       logger.error('[mail.send] Internal relay send failed', {
         error: error.message,
         durationMs: Date.now() - startedAt,

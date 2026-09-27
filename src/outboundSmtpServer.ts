@@ -25,6 +25,10 @@ declare module 'smtp-server' {
   }
 }
 
+function smtpError(message: string, responseCode: number): Error {
+  return Object.assign(new Error(message), { responseCode });
+}
+
 export function createOutboundSmtpServerOptions(): SMTPServerOptions {
   return {
     authOptional: false,
@@ -157,14 +161,14 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
         const expectedFrom = session.outboundFromAddress;
 
         if (expectedFrom && fromAddress !== expectedFrom) {
-          return callback(new Error('From address does not match MAIL FROM'));
+          return callback(smtpError('From address does not match MAIL FROM', 550));
         }
 
         const envelopeRecipients = session.outboundRecipients ?? [];
         const parsedRecipients = extractEmailAddresses(parsed.to);
 
         if (envelopeRecipients.length === 0 && parsedRecipients.length === 0) {
-          return callback(new Error('No recipients specified'));
+          return callback(smtpError('No recipients specified', 554));
         }
 
         await outboundSendService.sendFromParsedEmail(
@@ -184,7 +188,12 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           error: message,
         });
 
-        return callback(new Error(message));
+        // smtp-server answers DATA errors with 450 (try again) unless told otherwise, which
+        // made clients retry permanent failures. Only deferrals and rate limits are temporary.
+        const responseCode =
+          error?.responseCode ?? (/rate limit/i.test(message) ? 451 : 550);
+
+        return callback(smtpError(message, responseCode));
       }
     },
 

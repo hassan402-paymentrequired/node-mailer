@@ -16,7 +16,11 @@ import type {
   OutboundSendResult,
 } from '../types/outbound';
 import { extractEmailAddresses, normalizeFromAddress } from '../utils/emailAddresses';
-import { formatOutboundDeliveryError } from '../utils/deliveryErrors';
+import {
+  DeliveryDeferredError,
+  formatOutboundDeliveryError,
+  isTransientDeliveryError,
+} from '../utils/deliveryErrors';
 import { forwardableHeaders } from '../utils/forwardableHeaders';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
@@ -49,6 +53,29 @@ function toNodemailerHeaders(
         : values.map((value) => value.replace(/\r?\n[ \t]+/g, ' ')),
     ]),
   );
+}
+
+interface DeliveryOutcome {
+  delivered: string[];
+  failures: { domain: string; recipients: string[]; error: any; transient: boolean }[];
+}
+
+function parseJsonArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value;
+  }
+
+  if (typeof value !== 'string' || value === '') {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(value);
+
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 class OutboundSendService {
@@ -168,7 +195,11 @@ class OutboundSendService {
       await planQuotaService.assertSendRateLimit(workspaceId);
     }
 
-    await planQuotaService.assertCanSend(workspaceId, allRecipients.length);
+    // Relayed sends were quota-checked by Laravel and their row is already counted
+    // in monthlyEmailCount — checking again would count them twice.
+    if (!existingSend) {
+      await planQuotaService.assertCanSend(workspaceId, allRecipients.length);
+    }
 
     const suppressed = await domainValidationService.findSuppressedRecipients(
       payload.userId,
@@ -232,27 +263,34 @@ class OutboundSendService {
       }
     }
 
-    try {
-      await this.deliver({
-        userId: payload.userId,
-        fromAddress,
-        fromName: payload.fromName,
-        to,
-        cc,
-        bcc,
-        subject: payload.subject,
-        html: htmlForDelivery ?? payload.html,
-        text: payload.text,
-        replyTo: payload.replyTo,
-        attachments: payload.attachments,
-        headers: forwardableHeaders(payload.headers),
-        messageId,
-        returnPath,
-      });
+    const alreadyDelivered = parseJsonArray(existingSend?.delivered_recipients);
 
+    const outcome = await this.deliver({
+      userId: payload.userId,
+      fromAddress,
+      fromName: payload.fromName,
+      to,
+      cc,
+      bcc,
+      subject: payload.subject,
+      html: htmlForDelivery ?? payload.html,
+      text: payload.text,
+      replyTo: payload.replyTo,
+      attachments: payload.attachments,
+      headers: forwardableHeaders(payload.headers),
+      messageId,
+      returnPath,
+      skipRecipients: alreadyDelivered,
+    });
+
+    const deliveredRecipients = [...new Set([...alreadyDelivered, ...outcome.delivered])];
+
+    if (outcome.failures.length === 0) {
       await db('email_sends').where({ id: emailSendId }).update({
         status: 'sent',
         credits_used: allRecipients.length,
+        delivered_recipients: JSON.stringify(deliveredRecipients),
+        error_message: null,
         sent_at: new Date(),
         updated_at: new Date(),
       });
@@ -273,6 +311,7 @@ class OutboundSendService {
         fromAddress,
         to,
         messageId,
+        retried: alreadyDelivered.length > 0,
       });
 
       if (isSmtpPath) {
@@ -286,21 +325,27 @@ class OutboundSendService {
         returnPath,
         emailUsage,
       };
-    } catch (error: any) {
-      const deliveryError = formatOutboundDeliveryError(error, {
-        fromAddress,
-        recipientDomain: to[0]?.split('@')[1],
-      });
+    }
 
-      logger.error('[mail.send] Outbound send failed', {
+    const firstFailure = outcome.failures.find((failure) => !failure.transient) ?? outcome.failures[0];
+    const deliveryError = formatOutboundDeliveryError(firstFailure.error, {
+      fromAddress,
+      recipientDomain: firstFailure.domain,
+    });
+    const allTransient = outcome.failures.every((failure) => failure.transient);
+
+    // Relayed sends are retried by Laravel's SendEmailJob: keep the row queued and
+    // remember who already has it so the retry doesn't send duplicates.
+    if (allTransient && existingSend) {
+      logger.warn('[mail.send] Outbound send deferred', {
         emailSendId,
         userId: payload.userId,
         error: deliveryError,
-        rawError: error.message,
+        pendingDomains: outcome.failures.map((failure) => failure.domain),
       });
 
       await db('email_sends').where({ id: emailSendId }).update({
-        status: 'failed',
+        delivered_recipients: JSON.stringify(deliveredRecipients),
         error_message: deliveryError,
         updated_at: new Date(),
       });
@@ -310,15 +355,45 @@ class OutboundSendService {
         status: 'failed',
         command: 'SEND',
         ipAddress: payload.ipAddress,
-        error: deliveryError,
+        error: `Deferred: ${deliveryError}`,
       });
 
-      if (isSmtpPath) {
-        await recordEmailSendEvent(emailSendId, 'failed', { error: deliveryError });
-      }
-
-      throw new Error(deliveryError);
+      throw new DeliveryDeferredError(deliveryError);
     }
+
+    logger.error('[mail.send] Outbound send failed', {
+      emailSendId,
+      userId: payload.userId,
+      error: deliveryError,
+      rawError: firstFailure.error.message,
+    });
+
+    await db('email_sends').where({ id: emailSendId }).update({
+      status: 'failed',
+      delivered_recipients: deliveredRecipients.length ? JSON.stringify(deliveredRecipients) : null,
+      error_message: deliveryError,
+      updated_at: new Date(),
+    });
+
+    await smtpLogService.write({
+      userId: payload.userId,
+      status: 'failed',
+      command: 'SEND',
+      ipAddress: payload.ipAddress,
+      error: deliveryError,
+    });
+
+    if (isSmtpPath) {
+      await recordEmailSendEvent(emailSendId, 'failed', { error: deliveryError });
+    }
+
+    // Nothing is queued on the SMTP path, so a temporary failure where nobody got the
+    // mail is answered with 451 — the client's MTA can retry the whole submission.
+    if (allTransient && deliveredRecipients.length === 0) {
+      throw new DeliveryDeferredError(deliveryError);
+    }
+
+    throw new Error(deliveryError);
   }
 
   async sendFromParsedEmail(
@@ -381,7 +456,9 @@ class OutboundSendService {
     headers?: OutboundHeader[];
     messageId: string;
     returnPath: string;
-  }): Promise<void> {
+    /** Recipients a previous attempt already delivered to. */
+    skipRecipients?: string[];
+  }): Promise<DeliveryOutcome> {
     const dkimDomain = await domainValidationService.resolveDkimSigningDomain(
       options.userId,
       options.fromAddress,
@@ -398,31 +475,33 @@ class OutboundSendService {
       logger.warn('DKIM signing skipped for delivery', { from: options.fromAddress });
     }
 
-    const uniqueDomains = [
-      ...new Set(
-        [...options.to, ...options.cc, ...options.bcc].map(
-          (address) => address.split('@')[1],
-        ),
-      ),
-    ];
+    const skip = new Set(options.skipRecipients ?? []);
+    const pending = (addresses: string[]) => addresses.filter((address) => !skip.has(address));
+    const to = pending(options.to);
+    const cc = pending(options.cc);
+    const bcc = pending(options.bcc);
+    const domainOf = (address: string) => address.split('@')[1];
+    const uniqueDomains = [...new Set([...to, ...cc, ...bcc].map(domainOf))];
 
-    const errors: Error[] = [];
+    const outcome: DeliveryOutcome = { delivered: [], failures: [] };
 
     for (const recipientDomain of uniqueDomains) {
-      const recipientsOnDomain = [...options.to, ...options.cc, ...options.bcc].filter(
-        (address) => address.split('@')[1] === recipientDomain,
-      );
+      const onDomain = (addresses: string[]) =>
+        addresses.filter((address) => domainOf(address) === recipientDomain);
+      const recipientsOnDomain = [...new Set([...onDomain(to), ...onDomain(cc), ...onDomain(bcc)])];
+      let transporter: nodemailer.Transporter | undefined;
 
       try {
-        const transporter = await this.createMxTransporter(recipientDomain, dkimDomain);
+        transporter = await this.createMxTransporter(recipientDomain, dkimDomain);
 
         await transporter.sendMail({
           from: options.fromName
             ? { name: options.fromName, address: options.fromAddress }
             : options.fromAddress,
-          to: options.to.filter((address) => address.split('@')[1] === recipientDomain),
-          cc: options.cc.filter((address) => address.split('@')[1] === recipientDomain),
-          bcc: options.bcc.filter((address) => address.split('@')[1] === recipientDomain),
+          // Headers show the full original To/Cc (as on any mail client); who actually
+          // receives this copy is decided by the envelope. Bcc never goes in the headers.
+          to: options.to,
+          cc: options.cc.length ? options.cc : undefined,
           subject: options.subject,
           html: options.html,
           text: options.text,
@@ -439,25 +518,25 @@ class OutboundSendService {
           },
         });
 
-        transporter.close();
+        outcome.delivered.push(...recipientsOnDomain);
       } catch (error: any) {
-        errors.push(error);
+        const transient = isTransientDeliveryError(error);
+
+        outcome.failures.push({ domain: recipientDomain, recipients: recipientsOnDomain, error, transient });
         logger.error('MX delivery failed', {
           recipientDomain,
           fromAddress: options.fromAddress,
           error: error.message,
+          responseCode: error.responseCode,
+          code: error.code,
+          transient,
         });
+      } finally {
+        transporter?.close();
       }
     }
 
-    if (errors.length > 0) {
-      throw new Error(
-        formatOutboundDeliveryError(errors[0], {
-          fromAddress: options.fromAddress,
-          recipientDomain: uniqueDomains[0],
-        }),
-      );
-    }
+    return outcome;
   }
 
   private async createMxTransporter(recipientDomain: string, dkimDomain: string) {
@@ -473,7 +552,10 @@ class OutboundSendService {
       mxRecords.sort((a, b) => a.priority - b.priority);
       mxHost = mxRecords[0].exchange.replace(/\.$/, '');
     } catch (error: any) {
-      throw new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`);
+      // Keep the DNS error code so transient lookups (ETIMEOUT, ESERVFAIL) get retried.
+      throw Object.assign(new Error(`MX lookup failed for ${recipientDomain}: ${error.message}`), {
+        code: error.code,
+      });
     }
 
     return nodemailer.createTransport({
