@@ -21,7 +21,10 @@ class EmailParser {
     /**
      * Parse incoming email stream
      */
-    async parseEmail(stream: Readable): Promise<ParsedEmail> {
+    async parseEmail(
+        stream: Readable,
+        options: { keepCidLinks?: boolean } = {},
+    ): Promise<ParsedEmail> {
         try {
             // Buffer the stream to capture raw email before parsing
             const rawEmailBuffer = await this.streamToBuffer(stream);
@@ -30,7 +33,9 @@ class EmailParser {
 
             // Create a new readable stream from the buffer for parsing
             const parseStream = Readable.from(rawEmailBuffer);
-            const mail: ParsedMail = await simpleParser(parseStream);
+            const mail: ParsedMail = await simpleParser(parseStream, {
+                keepCidLinks: options.keepCidLinks ?? false,
+            });
 
             logger.debug('Parsing email', {
                 subject: mail.subject,
@@ -46,6 +51,7 @@ class EmailParser {
 
             // Extract headers
             const headers = this.extractHeaders(mail.headers);
+            const rawHeaders = this.extractRawHeaders(mail.headerLines);
 
             // Extract attachments
             const attachments = this.extractAttachments(mail);
@@ -63,6 +69,7 @@ class EmailParser {
                 rawEmail,
                 size,
                 headers,
+                rawHeaders,
                 attachments,
             };
 
@@ -120,6 +127,20 @@ class EmailParser {
     }
 
     /**
+     * Keep header values exactly as sent so they can be forwarded unchanged
+     */
+    private extractRawHeaders(lines: ParsedMail['headerLines'] | undefined): EmailHeader[] {
+        return (lines ?? []).map(({ line }) => {
+            const separator = line.indexOf(':');
+
+            return {
+                key: line.slice(0, separator).trim(),
+                value: line.slice(separator + 1).replace(/^\s+/, ''),
+            };
+        });
+    }
+
+    /**
      * Extract attachments from parsed mail
      */
     private extractAttachments(mail: ParsedMail): EmailAttachment[] {
@@ -132,6 +153,8 @@ class EmailParser {
             contentType: attachment.contentType || 'application/octet-stream',
             size: attachment.size || 0,
             content: attachment.content,
+            cid: attachment.cid,
+            contentDisposition: attachment.contentDisposition,
         }));
     }
 }

@@ -11,6 +11,8 @@ export interface ParsedEmail {
     rawEmail: string;
     size: number;
     headers: EmailHeader[];
+    /** Unparsed header lines as sent by the client (folding preserved). */
+    rawHeaders?: EmailHeader[];
     attachments: EmailAttachment[];
 }
 
@@ -24,6 +26,8 @@ export interface EmailAttachment {
     contentType: string;
     size: number;
     content: Buffer;
+    cid?: string;
+    contentDisposition?: string;
 }
 
 export interface StoredEmail {

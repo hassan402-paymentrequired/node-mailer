@@ -151,7 +151,8 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
       }
 
       try {
-        const parsed = await emailParser.parseEmail(stream);
+        // Keep cid: links so inline images go out as related parts, not data: URIs.
+        const parsed = await emailParser.parseEmail(stream, { keepCidLinks: true });
         const fromAddress = normalizeFromAddress(parsed.from);
         const expectedFrom = session.outboundFromAddress;
 
@@ -171,6 +172,7 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           parsed,
           session.remoteAddress,
           session.sendingAccountId,
+          envelopeRecipients,
         );
 
         return callback();

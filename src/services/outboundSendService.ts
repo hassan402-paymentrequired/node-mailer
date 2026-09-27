@@ -8,9 +8,16 @@ import { applyEmailTracking } from './emailTrackingService';
 import { recordEmailSendEvent } from './laravelInternalClient';
 import planQuotaService from './planQuotaService';
 import { smtpLogService } from './outboundStorage';
-import type { OutboundSendPayload, OutboundSendResult } from '../types/outbound';
+import type { ParsedEmail } from '../types/email';
+import type {
+  OutboundAttachment,
+  OutboundHeader,
+  OutboundSendPayload,
+  OutboundSendResult,
+} from '../types/outbound';
 import { extractEmailAddresses, normalizeFromAddress } from '../utils/emailAddresses';
 import { formatOutboundDeliveryError } from '../utils/deliveryErrors';
+import { forwardableHeaders } from '../utils/forwardableHeaders';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
 import { v4 as uuidv4 } from 'uuid';
@@ -20,6 +27,29 @@ const MESSAGE_ID_DOMAIN = (process.env.MAILVOIDR_DOMAIN || 'mailvoidr.com').toLo
 const DKIM_SELECTOR = process.env.DKIM_SELECTOR || 'mail';
 const DKIM_KEY_PATH = process.env.DKIM_PRIVATE_KEY_PATH || '';
 
+
+/**
+ * Forward client headers byte-for-byte (prepared) so folding and encoding survive.
+ * Repeated headers fall back to a plain list, which nodemailer re-encodes.
+ */
+function toNodemailerHeaders(
+  headers: OutboundHeader[] | undefined,
+): Record<string, string[] | { prepared: boolean; value: string }> {
+  const grouped = new Map<string, string[]>();
+
+  for (const { key, value } of headers ?? []) {
+    grouped.set(key, [...(grouped.get(key) ?? []), value]);
+  }
+
+  return Object.fromEntries(
+    [...grouped].map(([key, values]) => [
+      key,
+      values.length === 1
+        ? { prepared: true, value: values[0] }
+        : values.map((value) => value.replace(/\r?\n[ \t]+/g, ' ')),
+    ]),
+  );
+}
 
 class OutboundSendService {
   private dkimPrivateKey: string | null = null;
@@ -214,6 +244,8 @@ class OutboundSendService {
         html: htmlForDelivery ?? payload.html,
         text: payload.text,
         replyTo: payload.replyTo,
+        attachments: payload.attachments,
+        headers: forwardableHeaders(payload.headers),
         messageId,
         returnPath,
       });
@@ -291,30 +323,42 @@ class OutboundSendService {
 
   async sendFromParsedEmail(
     userId: number,
-    parsed: {
-      from: string;
-      to: string;
-      cc?: string;
-      bcc?: string;
-      replyTo?: string;
-      subject: string;
-      htmlBody?: string;
-      textBody?: string;
-      messageId: string;
-    },
+    parsed: Pick<
+      ParsedEmail,
+      'from' | 'to' | 'cc' | 'bcc' | 'replyTo' | 'subject' | 'htmlBody' | 'textBody' | 'messageId' | 'rawHeaders' | 'attachments'
+    >,
     ipAddress?: string,
     sendingAccountId?: string,
+    envelopeRecipients: string[] = [],
   ): Promise<OutboundSendResult> {
+    const to = extractEmailAddresses(parsed.to);
+    const cc = extractEmailAddresses(parsed.cc);
+    const bcc = extractEmailAddresses(parsed.bcc);
+
+    // Bcc recipients only exist in the SMTP envelope (RCPT TO), never in the headers.
+    const listed = new Set([...to, ...cc, ...bcc]);
+    const envelopeOnly = envelopeRecipients
+      .map((address) => address.toLowerCase())
+      .filter((address) => !listed.has(address));
+
     return this.send({
       userId,
       fromAddress: parsed.from,
-      to: extractEmailAddresses(parsed.to),
-      cc: extractEmailAddresses(parsed.cc),
-      bcc: extractEmailAddresses(parsed.bcc),
+      to,
+      cc,
+      bcc: [...new Set([...bcc, ...envelopeOnly])],
       subject: parsed.subject,
       html: parsed.htmlBody,
       text: parsed.textBody,
       replyTo: parsed.replyTo,
+      attachments: parsed.attachments?.map((attachment) => ({
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        content: attachment.content,
+        cid: attachment.cid,
+        contentDisposition: attachment.contentDisposition === 'inline' ? 'inline' : 'attachment',
+      })),
+      headers: parsed.rawHeaders,
       messageId: parsed.messageId,
       source: 'smtp',
       ipAddress,
@@ -333,6 +377,8 @@ class OutboundSendService {
     html?: string;
     text?: string;
     replyTo?: string;
+    attachments?: OutboundAttachment[];
+    headers?: OutboundHeader[];
     messageId: string;
     returnPath: string;
   }): Promise<void> {
@@ -381,12 +427,14 @@ class OutboundSendService {
           html: options.html,
           text: options.text,
           replyTo: options.replyTo,
+          attachments: options.attachments,
           messageId: options.messageId,
           envelope: {
             from: options.returnPath,
             to: recipientsOnDomain,
           },
           headers: {
+            ...toNodemailerHeaders(options.headers),
             'Return-Path': options.returnPath,
           },
         });

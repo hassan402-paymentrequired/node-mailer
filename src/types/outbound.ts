@@ -4,6 +4,19 @@ export interface SendingAccountAuth {
   username: string;
 }
 
+export interface OutboundAttachment {
+  filename: string;
+  contentType: string;
+  content: Buffer;
+  cid?: string;
+  contentDisposition?: 'attachment' | 'inline';
+}
+
+export interface OutboundHeader {
+  key: string;
+  value: string;
+}
+
 export interface OutboundSendPayload {
   userId: number;
   fromAddress: string;
@@ -15,6 +28,9 @@ export interface OutboundSendPayload {
   html?: string;
   text?: string;
   replyTo?: string;
+  attachments?: OutboundAttachment[];
+  /** Client headers forwarded verbatim (already filtered by forwardableHeaders). */
+  headers?: OutboundHeader[];
   messageId?: string;
   source: 'smtp' | 'api';
   ipAddress?: string;
