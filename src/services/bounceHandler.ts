@@ -2,6 +2,7 @@ import db from '../config/database';
 import type { ParsedEmail } from '../types/email';
 import { parseBounceFromEmail } from './bounceParser';
 import { recordEmailSendEvent } from './laravelInternalClient';
+import { listRecipientRows, markRecipientBounced } from './recipientStore';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
 
@@ -15,17 +16,14 @@ class BounceHandler {
       return;
     }
 
-    if (emailSend.status === 'bounced') {
-      logger.info('Duplicate bounce ignored', { emailSendId });
-
-      return;
-    }
-
     const bounce = parseBounceFromEmail(parsed);
-    const toAddresses = this.parseJsonArray(emailSend.to_addresses);
+    const recipientRows = await listRecipientRows(emailSendId);
+    const knownRecipients = recipientRows.length
+      ? recipientRows.map((row) => row.address)
+      : this.parseJsonArray(emailSend.to_addresses);
     const bouncedRecipient =
-      bounce.recipient ??
-      (toAddresses.length === 1 ? toAddresses[0] : null);
+      bounce.recipient?.toLowerCase() ??
+      (knownRecipients.length === 1 ? knownRecipients[0] : null);
 
     const errorMessage = [
       bounce.statusCode ? `Status ${bounce.statusCode}` : null,
@@ -34,8 +32,32 @@ class BounceHandler {
       .filter(Boolean)
       .join(' — ') || 'Delivery failed';
 
+    let sendBounced: boolean;
+
+    if (recipientRows.length > 0) {
+      if (bouncedRecipient && !(await markRecipientBounced(emailSendId, bouncedRecipient, errorMessage))) {
+        logger.info('Duplicate or unknown-recipient bounce ignored', { emailSendId, recipient: bouncedRecipient });
+
+        return;
+      }
+
+      // The send as a whole only counts as bounced once nobody it reached still has it.
+      const after = await listRecipientRows(emailSendId);
+      sendBounced =
+        after.some((row) => row.status === 'bounced') && !after.some((row) => row.status === 'delivered');
+    } else {
+      // Sent before per-recipient tracking: one bounce settles the send.
+      if (emailSend.status === 'bounced') {
+        logger.info('Duplicate bounce ignored', { emailSendId });
+
+        return;
+      }
+
+      sendBounced = true;
+    }
+
     await db('email_sends').where({ id: emailSendId }).update({
-      status: 'bounced',
+      ...(sendBounced ? { status: 'bounced' } : {}),
       error_message: errorMessage,
       bounced_at: new Date(),
       updated_at: new Date(),

@@ -1,3 +1,4 @@
+import type { RecipientOutcome } from '../services/recipientStore';
 import { extractDomainFromAddress } from './emailAddresses';
 
 const MAILVOIDR_DOMAIN = (process.env.MAILVOIDR_DOMAIN || 'mailvoidr.com').toLowerCase();
@@ -145,12 +146,28 @@ export function isTransientDeliveryError(error: unknown): boolean {
   return typeof code === 'string' && TRANSIENT_ERROR_CODES.has(code);
 }
 
-/** Every failing domain was a temporary failure — the send should be retried later. */
+/** Some recipients failed temporarily — the send should be retried later. */
 export class DeliveryDeferredError extends Error {
   readonly responseCode = 451;
 
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly recipients: RecipientOutcome[] = [],
+  ) {
     super(message);
     this.name = 'DeliveryDeferredError';
+  }
+}
+
+/** No recipient could be reached and none will be retried. */
+export class DeliveryFailedError extends Error {
+  readonly responseCode = 550;
+
+  constructor(
+    message: string,
+    readonly recipients: RecipientOutcome[] = [],
+  ) {
+    super(message);
+    this.name = 'DeliveryFailedError';
   }
 }

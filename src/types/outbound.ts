@@ -1,3 +1,5 @@
+import type { RecipientOutcome } from '../services/recipientStore';
+
 export interface SendingAccountAuth {
   id: string;
   userId: number;
@@ -40,6 +42,7 @@ export interface OutboundSendPayload {
 
 export interface OutboundSendResult {
   emailSendId: string;
+  recipients: RecipientOutcome[];
   messageId: string;
   returnPath: string;
   emailUsage: {

@@ -1,7 +1,8 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 import outboundSendService from './services/outboundSendService';
-import { DeliveryDeferredError } from './utils/deliveryErrors';
+import type { RecipientOutcome } from './services/recipientStore';
+import { DeliveryDeferredError, DeliveryFailedError } from './utils/deliveryErrors';
 import logger from './utils/logger';
 
 const INTERNAL_RELAY_SECRET = process.env.INTERNAL_RELAY_SECRET || '';
@@ -23,6 +24,16 @@ function authenticateInternal(req: Request, res: Response, next: () => void) {
   }
 
   next();
+}
+
+/** This attempt's result per recipient, for SendEmailJob to turn into events. */
+function serializeRecipients(recipients: RecipientOutcome[]) {
+  return recipients.map((recipient) => ({
+    address: recipient.address,
+    status: recipient.status,
+    smtp_code: recipient.smtpCode ?? null,
+    response: recipient.response ?? null,
+  }));
 }
 
 export function createInternalRelayApp() {
@@ -91,6 +102,7 @@ export function createInternalRelayApp() {
         id: result.emailSendId,
         message_id: result.messageId,
         email_usage: result.emailUsage,
+        recipients: serializeRecipients(result.recipients),
       });
     } catch (error: any) {
       if (error instanceof DeliveryDeferredError) {
@@ -99,7 +111,12 @@ export function createInternalRelayApp() {
           durationMs: Date.now() - startedAt,
         });
 
-        res.status(503).json({ success: false, retryable: true, error: error.message });
+        res.status(503).json({
+          success: false,
+          retryable: true,
+          error: error.message,
+          recipients: serializeRecipients(error.recipients),
+        });
 
         return;
       }
@@ -114,6 +131,7 @@ export function createInternalRelayApp() {
       res.status(status).json({
         success: false,
         error: error.message || 'Send failed',
+        recipients: error instanceof DeliveryFailedError ? serializeRecipients(error.recipients) : [],
       });
     }
   });

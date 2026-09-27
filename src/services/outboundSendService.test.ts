@@ -18,6 +18,43 @@ jest.mock('../config/database', () => {
   return { __esModule: true, default: () => chain };
 });
 
+// In-memory email_send_recipients for the one send each test works with.
+type FakeRecipient = { address: string; type: string; status: string; smtpCode?: number };
+const recipientRows = new Map<string, FakeRecipient>();
+const seedRecipients = (rows: Record<string, string>) => {
+  for (const [address, status] of Object.entries(rows)) {
+    recipientRows.set(address, { address, type: 'to', status });
+  }
+};
+
+jest.mock('./recipientStore', () => ({
+  ...jest.requireActual('./recipientStore'),
+  ensureRecipientRows: async (_id: string, recipients: Record<'to' | 'cc' | 'bcc', string[]>) => {
+    for (const type of ['to', 'cc', 'bcc'] as const) {
+      for (const address of recipients[type]) {
+        if (!recipientRows.has(address)) {
+          recipientRows.set(address, { address, type, status: 'pending' });
+        }
+      }
+    }
+  },
+  listRecipientRows: async () => [...recipientRows.values()].map(({ address, type, status }) => ({ address, type, status })),
+  applyRecipientOutcomes: async (_id: string, outcomes: { address: string; status: string; smtpCode?: number }[]) => {
+    for (const outcome of outcomes) {
+      Object.assign(recipientRows.get(outcome.address)!, { status: outcome.status, smtpCode: outcome.smtpCode });
+    }
+  },
+  failPendingRecipients: async () => {
+    for (const row of recipientRows.values()) {
+      if (row.status === 'pending' || row.status === 'deferred') {
+        row.status = 'failed';
+      }
+    }
+  },
+}));
+
+const statuses = () => Object.fromEntries([...recipientRows.values()].map((row) => [row.address, row.status]));
+
 jest.mock('./domainValidationService', () => ({
   __esModule: true,
   default: {
@@ -43,15 +80,45 @@ jest.mock('./planQuotaService', () => ({
 
 jest.mock('./laravelInternalClient', () => ({ recordEmailSendEvent: async () => undefined }));
 jest.mock('./outboundStorage', () => ({ smtpLogService: { write: async () => undefined } }));
+// Per-domain DNS overrides; anything else gets a single `mx.<domain>` host.
+const mxByDomain = new Map<string, { exchange: string; priority: number }[] | Error>();
+const addressByDomain = new Map<string, string[]>();
+const dnsError = (code: string) => Object.assign(new Error(`queryMx ${code}`), { code });
+
 jest.mock('dns/promises', () => ({
   __esModule: true,
-  default: { resolveMx: async (domain: string) => [{ exchange: `mx.${domain}`, priority: 10 }] },
+  default: {
+    resolveMx: async (domain: string) => {
+      const records = mxByDomain.get(domain) ?? [{ exchange: `mx.${domain}`, priority: 10 }];
+
+      if (records instanceof Error) {
+        throw records;
+      }
+
+      return records;
+    },
+    resolve4: async (domain: string) => {
+      const addresses = addressByDomain.get(domain);
+
+      if (!addresses) {
+        throw dnsError('ENODATA');
+      }
+
+      return addresses;
+    },
+    resolve6: async () => {
+      throw dnsError('ENODATA');
+    },
+  },
 }));
 
 // Swap the MX transport for an in-memory stream transport and keep what it builds.
-const delivered: { envelope: { to: string[] }; raw: Buffer }[] = [];
-// MX host -> SMTP reply code the fake server rejects with.
-const rejectByHost = new Map<string, number>();
+const delivered: { envelope: { to: string[] }; raw: Buffer; host?: string }[] = [];
+// MX host -> SMTP reply code (number) or connection error code (string) it fails with.
+const rejectByHost = new Map<string, number | string>();
+// Recipient -> RCPT TO reply code, for servers that accept some recipients and not others.
+const rejectRcpt = new Map<string, number>();
+const contactedHosts: string[] = [];
 
 jest.mock('nodemailer', () => {
   const actual = jest.requireActual('nodemailer');
@@ -64,14 +131,41 @@ jest.mock('nodemailer', () => {
 
         return {
           sendMail: async (options: unknown) => {
-            const code = rejectByHost.get(host);
+            const failure = rejectByHost.get(host);
+            contactedHosts.push(host);
 
-            if (code) {
-              throw Object.assign(new Error(`${code} rejected by ${host}`), { responseCode: code });
+            if (typeof failure === 'number') {
+              throw Object.assign(new Error(`${failure} rejected by ${host}`), { responseCode: failure });
             }
 
-            const info = await transport.sendMail(options);
-            delivered.push({ envelope: info.envelope, raw: info.message });
+            if (failure) {
+              throw Object.assign(new Error(`${failure} connecting to ${host}`), { code: failure });
+            }
+
+            const envelope = (options as { envelope: { to: string[] } }).envelope;
+            const rejectedErrors = envelope.to
+              .filter((address) => rejectRcpt.has(address))
+              .map((address) =>
+                Object.assign(new Error('Recipient command failed'), {
+                  code: 'EENVELOPE',
+                  recipient: address,
+                  responseCode: rejectRcpt.get(address),
+                  response: `${rejectRcpt.get(address)} mailbox unavailable`,
+                }),
+              );
+
+            if (rejectedErrors.length === envelope.to.length) {
+              throw Object.assign(new Error("Can't send mail - all recipients were rejected"), {
+                code: 'EENVELOPE',
+                responseCode: rejectedErrors[rejectedErrors.length - 1].responseCode,
+                rejectedErrors,
+              });
+            }
+
+            const accepted = envelope.to.filter((address) => !rejectRcpt.has(address));
+            const info = await transport.sendMail({ ...(options as object), envelope: { ...envelope, to: accepted } });
+            Object.assign(info, { accepted, rejectedErrors, response: '250 2.0.0 OK queued' });
+            delivered.push({ envelope: info.envelope, raw: info.message, host } as (typeof delivered)[number]);
 
             return info;
           },
@@ -87,7 +181,7 @@ import emailParser from './emailParser';
 
 const line = (mail: ParsedMail, key: string) => mail.headerLines.find((h) => h.key === key)?.line;
 import outboundSendService from './outboundSendService';
-import { DeliveryDeferredError } from '../utils/deliveryErrors';
+import { DeliveryDeferredError, DeliveryFailedError } from '../utils/deliveryErrors';
 
 const submission = [
   'From: Sender <sender@example.com>',
@@ -131,6 +225,11 @@ beforeEach(() => {
   delivered.length = 0;
   updates.length = 0;
   rejectByHost.clear();
+  rejectRcpt.clear();
+  recipientRows.clear();
+  contactedHosts.length = 0;
+  mxByDomain.clear();
+  addressByDomain.clear();
   existingSend = undefined;
   assertCanSend.mockClear();
 });
@@ -181,7 +280,7 @@ describe('outboundSendService.sendFromParsedEmail', () => {
   });
 });
 
-describe('outboundSendService.send retries', () => {
+describe('outboundSendService.send per-recipient delivery', () => {
   const relayed = (overrides: Record<string, unknown> = {}) => {
     existingSend = {
       id: '01SEND',
@@ -190,7 +289,6 @@ describe('outboundSendService.send retries', () => {
       status: 'queued',
       message_id: '<relay@test>',
       return_path: 'bounce+01SEND@test',
-      delivered_recipients: null,
       ...overrides,
     };
   };
@@ -199,33 +297,47 @@ describe('outboundSendService.send retries', () => {
     outboundSendService.send({
       userId: 1,
       emailSendId: '01SEND',
-      fromAddress: 'sender@example.com',
+      fromAddress: 'sender@acme.io',
       to: ['a@one.test', 'b@two.test'],
       subject: 'Hi',
       text: 'Hello',
       source: 'api',
     });
 
-  it('defers when a domain answers 4xx and remembers who already got it', async () => {
+  const lastSendUpdate = () => updates[updates.length - 1];
+
+  it('records each recipient as delivered with the server reply', async () => {
+    relayed();
+
+    const result = await sendRelayed();
+
+    expect(statuses()).toEqual({ 'a@one.test': 'delivered', 'b@two.test': 'delivered' });
+    expect(result.recipients[0]).toMatchObject({ status: 'delivered', smtpCode: 250, response: '250 2.0.0 OK queued' });
+    expect(lastSendUpdate()).toMatchObject({ status: 'sent', error_message: null });
+  });
+
+  it('defers only the recipient whose server answered 4xx', async () => {
     relayed();
     rejectByHost.set('mx.two.test', 451);
 
-    await expect(sendRelayed()).rejects.toBeInstanceOf(DeliveryDeferredError);
+    const error = await sendRelayed().catch((e) => e);
 
+    expect(error).toBeInstanceOf(DeliveryDeferredError);
+    expect(error.recipients.map((r: { status: string }) => r.status)).toEqual(['delivered', 'deferred']);
     expect(delivered.map((d) => d.envelope.to)).toEqual([['a@one.test']]);
-    expect(updates).toHaveLength(1);
-    expect(updates[0].status).toBeUndefined();
-    expect(JSON.parse(updates[0].delivered_recipients as string)).toEqual(['a@one.test']);
+    expect(statuses()).toEqual({ 'a@one.test': 'delivered', 'b@two.test': 'deferred' });
+    expect(lastSendUpdate().status).toBeUndefined();
   });
 
-  it('only delivers to the remaining recipients on retry', async () => {
-    relayed({ delivered_recipients: JSON.stringify(['a@one.test']) });
+  it('only delivers to the waiting recipients on retry', async () => {
+    relayed({ sent_at: new Date('2026-09-27T10:00:00Z') });
+    seedRecipients({ 'a@one.test': 'delivered', 'b@two.test': 'deferred' });
 
     await sendRelayed();
 
     expect(delivered.map((d) => d.envelope.to)).toEqual([['b@two.test']]);
-    expect(updates[0].status).toBe('sent');
-    expect(JSON.parse(updates[0].delivered_recipients as string)).toEqual(['a@one.test', 'b@two.test']);
+    expect(statuses()['b@two.test']).toBe('delivered');
+    expect(lastSendUpdate()).toMatchObject({ status: 'sent', sent_at: new Date('2026-09-27T10:00:00Z') });
   });
 
   it('keeps the full To header on every copy', async () => {
@@ -238,25 +350,59 @@ describe('outboundSendService.send retries', () => {
     expect(line(mail, 'to')).toContain('b@two.test');
   });
 
-  it('fails permanently on a 5xx reply', async () => {
+  it('marks the send sent when some recipients fail permanently', async () => {
     relayed();
     rejectByHost.set('mx.two.test', 550);
 
-    const error = await sendRelayed().catch((e) => e);
+    const result = await sendRelayed();
 
-    expect(error).not.toBeInstanceOf(DeliveryDeferredError);
-    expect(updates[0].status).toBe('failed');
+    expect(statuses()).toEqual({ 'a@one.test': 'delivered', 'b@two.test': 'failed' });
+    expect(result.recipients[1]).toMatchObject({ address: 'b@two.test', status: 'failed', smtpCode: 550 });
+    expect(lastSendUpdate().status).toBe('sent');
+    expect(lastSendUpdate().error_message).toContain('two.test');
   });
 
-  it('fails permanently when temporary and permanent failures are mixed', async () => {
+  it('fails the send when every recipient fails permanently', async () => {
+    relayed();
+    rejectByHost.set('mx.one.test', 550);
+    rejectByHost.set('mx.two.test', 554);
+
+    const error = await sendRelayed().catch((e) => e);
+
+    expect(error).toBeInstanceOf(DeliveryFailedError);
+    expect(error.recipients).toHaveLength(2);
+    expect(lastSendUpdate().status).toBe('failed');
+  });
+
+  it('still retries the temporary recipient when another failed permanently', async () => {
     relayed();
     rejectByHost.set('mx.one.test', 451);
     rejectByHost.set('mx.two.test', 550);
 
-    const error = await sendRelayed().catch((e) => e);
+    await expect(sendRelayed()).rejects.toBeInstanceOf(DeliveryDeferredError);
 
-    expect(error).not.toBeInstanceOf(DeliveryDeferredError);
-    expect(updates[0].status).toBe('failed');
+    expect(statuses()).toEqual({ 'a@one.test': 'deferred', 'b@two.test': 'failed' });
+  });
+
+  it('splits one server accepting some recipients and rejecting others', async () => {
+    relayed();
+    rejectRcpt.set('b@one.test', 550);
+    rejectRcpt.set('c@one.test', 452);
+
+    const error = await outboundSendService
+      .send({
+        userId: 1,
+        emailSendId: '01SEND',
+        fromAddress: 'sender@acme.io',
+        to: ['a@one.test', 'b@one.test', 'c@one.test'],
+        subject: 'Hi',
+        source: 'api',
+      })
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(DeliveryDeferredError);
+    expect(delivered.map((d) => d.envelope.to)).toEqual([['a@one.test']]);
+    expect(statuses()).toEqual({ 'a@one.test': 'delivered', 'b@one.test': 'failed', 'c@one.test': 'deferred' });
   });
 
   it('does not re-check quota for sends Laravel already counted', async () => {
@@ -271,11 +417,126 @@ describe('outboundSendService.send retries', () => {
     rejectByHost.set('mx.two.test', 421);
 
     const error = await outboundSendService
-      .send({ userId: 1, fromAddress: 'sender@example.com', to: ['b@two.test'], subject: 'Hi', source: 'smtp' })
+      .send({ userId: 1, fromAddress: 'sender@acme.io', to: ['b@two.test'], subject: 'Hi', source: 'smtp' })
       .catch((e) => e);
 
     expect(error).toBeInstanceOf(DeliveryDeferredError);
     expect(error.responseCode).toBe(451);
-    expect(updates[0].status).toBe('failed');
+    expect(lastSendUpdate().status).toBe('failed');
+    expect(statuses()).toEqual({ 'b@two.test': 'failed' });
+  });
+
+  it('accepts a partly delivered SMTP submission and fails the rest', async () => {
+    rejectByHost.set('mx.two.test', 421);
+
+    await outboundSendService.send({
+      userId: 1,
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test', 'b@two.test'],
+      subject: 'Hi',
+      source: 'smtp',
+    });
+
+    expect(statuses()).toEqual({ 'a@one.test': 'delivered', 'b@two.test': 'failed' });
+    expect(lastSendUpdate().status).toBe('sent');
+  });
+});
+
+describe('outboundSendService MX fallback', () => {
+  const sendTo = (recipient: string) =>
+    outboundSendService.send({
+      userId: 1,
+      // Not a reserved domain, so failure messages aren't replaced by the "test domain" hint.
+      fromAddress: 'sender@acme.io',
+      to: [recipient],
+      subject: 'Hi',
+      text: 'Hello',
+      source: 'smtp',
+    });
+
+  const twoHosts = () =>
+    mxByDomain.set('corp.test', [
+      { exchange: 'backup.corp.test', priority: 20 },
+      { exchange: 'primary.corp.test.', priority: 10 },
+    ]);
+
+  it('tries hosts in preference order', async () => {
+    twoHosts();
+
+    await sendTo('a@corp.test');
+
+    expect(contactedHosts).toEqual(['primary.corp.test']);
+  });
+
+  it('moves to the backup host after a temporary reply', async () => {
+    twoHosts();
+    rejectByHost.set('primary.corp.test', 421);
+
+    await sendTo('a@corp.test');
+
+    expect(contactedHosts).toEqual(['primary.corp.test', 'backup.corp.test']);
+    expect(delivered[0].host).toBe('backup.corp.test');
+  });
+
+  it('moves to the backup host when the primary is unreachable', async () => {
+    twoHosts();
+    rejectByHost.set('primary.corp.test', 'ECONNECTION');
+
+    await sendTo('a@corp.test');
+
+    expect(delivered[0].host).toBe('backup.corp.test');
+  });
+
+  it('stops at a permanent rejection instead of asking the backup', async () => {
+    twoHosts();
+    rejectByHost.set('primary.corp.test', 550);
+
+    await expect(sendTo('a@corp.test')).rejects.toThrow();
+
+    expect(contactedHosts).toEqual(['primary.corp.test']);
+  });
+
+  it('defers when every host fails temporarily', async () => {
+    twoHosts();
+    rejectByHost.set('primary.corp.test', 421);
+    rejectByHost.set('backup.corp.test', 'ETIMEDOUT');
+
+    await expect(sendTo('a@corp.test')).rejects.toBeInstanceOf(DeliveryDeferredError);
+
+    expect(contactedHosts).toEqual(['primary.corp.test', 'backup.corp.test']);
+  });
+
+  it('delivers to the domain itself when it has no MX but has an address', async () => {
+    mxByDomain.set('bare.test', dnsError('ENODATA'));
+    addressByDomain.set('bare.test', ['192.0.2.10']);
+
+    await sendTo('a@bare.test');
+
+    expect(delivered[0].host).toBe('bare.test');
+  });
+
+  it('fails permanently when the domain has neither MX nor address', async () => {
+    mxByDomain.set('nowhere.test', dnsError('ENODATA'));
+
+    const error = await sendTo('a@nowhere.test').catch((e) => e);
+
+    expect(error).not.toBeInstanceOf(DeliveryDeferredError);
+    expect(contactedHosts).toEqual([]);
+  });
+
+  it('fails permanently for a null MX domain', async () => {
+    mxByDomain.set('nomail.test', [{ exchange: '', priority: 0 }]);
+
+    const error = await sendTo('a@nomail.test').catch((e) => e);
+
+    expect(error).not.toBeInstanceOf(DeliveryDeferredError);
+    expect(error.message).toContain('does not accept email');
+    expect(contactedHosts).toEqual([]);
+  });
+
+  it('defers when the MX lookup itself times out', async () => {
+    mxByDomain.set('slowdns.test', dnsError('ETIMEOUT'));
+
+    await expect(sendTo('a@slowdns.test')).rejects.toBeInstanceOf(DeliveryDeferredError);
   });
 });

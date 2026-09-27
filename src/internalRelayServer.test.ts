@@ -20,6 +20,7 @@ describe('internal relay /relay', () => {
       messageId: '<m@test>',
       returnPath: 'bounce+01TEST@test',
       emailUsage: null,
+      recipients: [],
     });
   });
 
@@ -46,7 +47,11 @@ describe('internal relay /relay', () => {
 describe('internal relay deferrals', () => {
   it('answers 503 retryable when delivery was deferred', async () => {
     const { DeliveryDeferredError } = await import('./utils/deliveryErrors');
-    send.mockRejectedValueOnce(new DeliveryDeferredError('451 try later'));
+    send.mockRejectedValueOnce(
+      new DeliveryDeferredError('451 try later', [
+        { address: 'b@example.com', status: 'deferred', smtpCode: 451, response: '451 try later' },
+      ]),
+    );
 
     const res = await request(createInternalRelayApp())
       .post('/relay')
@@ -54,6 +59,11 @@ describe('internal relay deferrals', () => {
       .send({ user_id: 1, from: 'a@example.com', to: ['b@example.com'] });
 
     expect(res.status).toBe(503);
-    expect(res.body).toEqual({ success: false, retryable: true, error: '451 try later' });
+    expect(res.body).toEqual({
+      success: false,
+      retryable: true,
+      error: '451 try later',
+      recipients: [{ address: 'b@example.com', status: 'deferred', smtp_code: 451, response: '451 try later' }],
+    });
   });
 });
