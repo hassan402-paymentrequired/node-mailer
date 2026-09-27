@@ -62,24 +62,54 @@ function recipientCount(row: {
 }
 
 class PlanQuotaService {
+  /** Same rules as User::currentWorkspace() in Laravel. */
   async resolveWorkspaceId(userId: number): Promise<string | null> {
     const user = await db('users').where({ id: userId }).first('selected_workspace_id');
+    const selected = user?.selected_workspace_id as string | undefined;
 
-    if (user?.selected_workspace_id) {
-      return user.selected_workspace_id as string;
+    // A stale selection (removed from that workspace) must not count sends against it.
+    if (selected && (await this.canAccessWorkspace(userId, selected))) {
+      return selected;
     }
 
-    const workspace = await db('workspaces').where({ owner_id: userId }).first('id');
+    const owned = await db('workspaces').where({ owner_id: userId }).first('id');
 
-    return workspace?.id ?? null;
+    if (owned) {
+      return owned.id;
+    }
+
+    const membership = await db('workspace_user')
+      .where({ user_id: userId, status: 'accepted' })
+      .first('workspace_id');
+
+    return membership?.workspace_id ?? null;
   }
 
+  /** Workspace::hasMember(): the owner, or an accepted member. */
+  private async canAccessWorkspace(userId: number, workspaceId: string): Promise<boolean> {
+    const workspace = await db('workspaces').where({ id: workspaceId }).first('owner_id');
+
+    if (!workspace) {
+      return false;
+    }
+
+    if (Number(workspace.owner_id) === userId) {
+      return true;
+    }
+
+    const membership = await db('workspace_user')
+      .where({ workspace_id: workspaceId, user_id: userId, status: 'accepted' })
+      .first('user_id');
+
+    return Boolean(membership);
+  }
+
+  /** Same rules as WorkspaceSubscription::isActive(): no end date means still active. */
   private async activeSubscription(workspaceId: string) {
     return db('workspace_subscriptions')
       .where({ workspace_id: workspaceId })
       .whereIn('status', ['active', 'trialing'])
-      .where('current_period_end', '>', new Date())
-      .orderBy('current_period_end', 'desc')
+      .where((query) => query.whereNull('current_period_end').orWhere('current_period_end', '>', new Date()))
       .first();
   }
 

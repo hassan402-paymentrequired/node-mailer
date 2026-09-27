@@ -16,20 +16,23 @@ import {
   liveCredentialsOnSandboxPortMessage,
 } from './utils/smtpCredentialHints';
 import logger from './utils/logger';
-import fs from 'fs';
+import { smtpLimits } from './config/smtpLimits';
+import { loadSmtpTlsOptions } from './config/smtpTlsOptions';
 
+/** Accept any credentials and route by recipient only — local development, never production. */
+const authBypass = process.env.SMTP_SANDBOX_AUTH_BYPASS === 'true';
 
-
-
+if (authBypass) {
+  logger.warn('SMTP_SANDBOX_AUTH_BYPASS=true — sandbox SMTP accepts any credentials');
+}
 export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOptions {
   return {
     authOptional: true,
     banner: 'Mailvoidr Sandbox SMTP',
     secure: false,
-
-    key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-    cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-    ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+    ...loadSmtpTlsOptions(),
+    size: smtpLimits.maxMessageBytes,
+    maxClients: smtpLimits.maxClients,
 
     onConnect(session, callback) {
       logger.info('SMTP client connected', {
@@ -40,7 +43,7 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
     },
 
     async onAuth(auth, session, callback) {
-      if (process.env.ENVIRONMENT === 'development' || !auth?.username || !auth?.password) {
+      if (authBypass || !auth?.username || !auth?.password) {
         logger.debug('SMTP authentication skipped - will route by TO address');
         return callback(null, { user: {} });
       }
@@ -117,7 +120,7 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
           remoteAddress: session.remoteAddress,
         });
 
-        const parsedEmail = await emailParser.parseEmail(stream);
+        const parsedEmail = await emailParser.parseEmail(stream, { maxBytes: smtpLimits.maxMessageBytes });
 
         if (session.isBounce && session.bounceEmailSendId) {
           await deliverBounceEmail(session.bounceEmailSendId, parsedEmail);
@@ -159,7 +162,14 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
           sessionId: session.id,
           inboxId: session.inboxId,
         });
-        callback(new Error('Failed to process email'));
+
+        // Keep explicit reply codes (552 too large); anything else stays generic.
+        const responseCode = (error as { responseCode?: number })?.responseCode;
+        callback(
+          responseCode
+            ? Object.assign(new Error(message), { responseCode })
+            : new Error('Failed to process email'),
+        );
       }
     },
 

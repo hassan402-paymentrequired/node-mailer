@@ -67,3 +67,19 @@ describe('internal relay deferrals', () => {
     });
   });
 });
+
+describe('internal relay auth', () => {
+  beforeEach(() => send.mockClear());
+
+  it.each([
+    ['a wrong secret', 'Bearer nope'],
+    ['a longer secret', 'Bearer test-relay-secret-and-more'],
+    ['no header', ''],
+  ])('rejects %s', async (_label, header) => {
+    const req = request(createInternalRelayApp()).post('/relay');
+    const res = await (header ? req.set('Authorization', header) : req).send({});
+
+    expect(res.status).toBe(401);
+    expect(send).not.toHaveBeenCalled();
+  });
+});

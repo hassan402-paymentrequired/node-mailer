@@ -2,19 +2,32 @@ import { simpleParser, ParsedMail, AddressObject } from 'mailparser';
 import { Readable } from 'stream';
 import { v4 as uuidv4 } from 'uuid';
 import { ParsedEmail, EmailHeader, EmailAttachment } from '../types/email';
+import { MessageTooLargeError } from '../config/smtpLimits';
 import logger from '../utils/logger';
 
 class EmailParser {
     /**
      * Buffer a stream into a Buffer
      */
-    private async streamToBuffer(stream: Readable): Promise<Buffer> {
+    private async streamToBuffer(stream: Readable, maxBytes?: number): Promise<Buffer> {
         const chunks: Buffer[] = [];
-        
+        let total = 0;
+
         return new Promise((resolve, reject) => {
-            stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+            stream.on('data', (chunk: Buffer) => {
+                total += chunk.length;
+
+                // Keep draining so the client gets our reply, but stop holding the data.
+                if (!maxBytes || total <= maxBytes) {
+                    chunks.push(chunk);
+                }
+            });
             stream.on('error', reject);
-            stream.on('end', () => resolve(Buffer.concat(chunks)));
+            stream.on('end', () =>
+                maxBytes && total > maxBytes
+                    ? reject(new MessageTooLargeError(maxBytes))
+                    : resolve(Buffer.concat(chunks)),
+            );
         });
     }
 
@@ -23,11 +36,11 @@ class EmailParser {
      */
     async parseEmail(
         stream: Readable,
-        options: { keepCidLinks?: boolean } = {},
+        options: { keepCidLinks?: boolean; maxBytes?: number } = {},
     ): Promise<ParsedEmail> {
         try {
             // Buffer the stream to capture raw email before parsing
-            const rawEmailBuffer = await this.streamToBuffer(stream);
+            const rawEmailBuffer = await this.streamToBuffer(stream, options.maxBytes);
             const rawEmail = rawEmailBuffer.toString('utf-8');
             const size = rawEmailBuffer.length;
 

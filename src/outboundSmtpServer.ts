@@ -11,7 +11,8 @@ import {
   sandboxCredentialsOnLivePortMessage,
 } from './utils/smtpCredentialHints';
 import logger from './utils/logger';
-import fs from 'fs';
+import { smtpLimits } from './config/smtpLimits';
+import { loadSmtpTlsOptions } from './config/smtpTlsOptions';
 
 
 
@@ -34,10 +35,9 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
     authOptional: false,
     banner: 'Mailvoidr Live SMTP',
     secure: false,
-
-    key: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/privkey.pem"),
-   cert: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
-   ca: fs.readFileSync("/etc/letsencrypt/live/app.mailvoidr.com/fullchain.pem"),
+    ...loadSmtpTlsOptions(),
+    size: smtpLimits.maxMessageBytes,
+    maxClients: smtpLimits.maxClients,
 
     onConnect(session, callback) {
       logger.info('Outbound SMTP client connected', {
@@ -156,7 +156,10 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
 
       try {
         // Keep cid: links so inline images go out as related parts, not data: URIs.
-        const parsed = await emailParser.parseEmail(stream, { keepCidLinks: true });
+        const parsed = await emailParser.parseEmail(stream, {
+          keepCidLinks: true,
+          maxBytes: smtpLimits.maxMessageBytes,
+        });
         const fromAddress = normalizeFromAddress(parsed.from);
         const expectedFrom = session.outboundFromAddress;
 

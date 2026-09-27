@@ -1,5 +1,6 @@
 import { Readable } from 'stream';
 import emailParser from './emailParser';
+import { MessageTooLargeError } from '../config/smtpLimits';
 
 const raw = (headers: string) =>
   Readable.from(Buffer.from(
@@ -17,5 +18,22 @@ describe('emailParser', () => {
     const parsed = await emailParser.parseEmail(raw(''));
 
     expect(parsed.replyTo).toBeUndefined();
+  });
+});
+
+describe('emailParser size limit', () => {
+  it('rejects messages over maxBytes with a 552', async () => {
+    const error = await emailParser
+      .parseEmail(raw(`X-Padding: ${'x'.repeat(2000)}\r\n`), { maxBytes: 1000 })
+      .catch((e) => e);
+
+    expect(error).toBeInstanceOf(MessageTooLargeError);
+    expect(error.responseCode).toBe(552);
+  });
+
+  it('accepts messages under maxBytes', async () => {
+    const parsed = await emailParser.parseEmail(raw(''), { maxBytes: 10_000 });
+
+    expect(parsed.subject).toBe('Hi');
   });
 });

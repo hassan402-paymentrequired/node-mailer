@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
 import outboundSendService from './services/outboundSendService';
@@ -6,6 +7,14 @@ import { DeliveryDeferredError, DeliveryFailedError } from './utils/deliveryErro
 import logger from './utils/logger';
 
 const INTERNAL_RELAY_SECRET = process.env.INTERNAL_RELAY_SECRET || '';
+
+/** Constant-time comparison so response timing can't reveal the secret. */
+function secretMatches(given: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(given).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+
+  return crypto.timingSafeEqual(a, b);
+}
 
 function authenticateInternal(req: Request, res: Response, next: () => void) {
   if (!INTERNAL_RELAY_SECRET) {
@@ -17,7 +26,7 @@ function authenticateInternal(req: Request, res: Response, next: () => void) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
 
-  if (token !== INTERNAL_RELAY_SECRET) {
+  if (!secretMatches(token, INTERNAL_RELAY_SECRET)) {
     res.status(401).json({ success: false, error: 'Unauthorized' });
 
     return;

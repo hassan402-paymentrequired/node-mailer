@@ -4,34 +4,39 @@ import logger from '../utils/logger';
 
 type SmtpTlsConfig = Pick<SMTPServerOptions, 'key' | 'cert' | 'ca' | 'disabledCommands'>;
 
+const DEFAULT_CERT_DIR = '/etc/letsencrypt/live/app.mailvoidr.com';
+
 /**
- * Load TLS for STARTTLS when cert paths are configured and readable.
- * Otherwise disable STARTTLS in EHLO so clients (Laravel/Symfony auto_tls) stay on plain SMTP.
+ * TLS for STARTTLS on the SMTP servers.
+ *
+ * On by default with the Let's Encrypt certificate for app.mailvoidr.com; paths can be
+ * overridden with SMTP_TLS_KEY_PATH / SMTP_TLS_CERT_PATH / SMTP_TLS_CA_PATH, and
+ * SMTP_STARTTLS=false turns it off (e.g. local development without certificates).
+ * If the files can't be read, STARTTLS is left out of EHLO instead of crashing startup.
  */
 export function loadSmtpTlsOptions(): SmtpTlsConfig {
-  const startTlsEnabled = process.env.SMTP_STARTTLS === 'true';
-  const keyPath = process.env.SMTP_TLS_KEY_PATH || '';
-  const certPath = process.env.SMTP_TLS_CERT_PATH || '';
-  const caPath = process.env.SMTP_TLS_CA_PATH || certPath;
-
-  if (startTlsEnabled && keyPath && certPath) {
-    try {
-      const key = fs.readFileSync(keyPath);
-      const cert = fs.readFileSync(certPath);
-      const ca = fs.readFileSync(caPath);
-
-      logger.info('SMTP STARTTLS enabled', { certPath });
-
-      return { key, cert, ca };
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn('SMTP STARTTLS enabled in env but cert files unreadable — falling back to plain SMTP', {
-        keyPath,
-        certPath,
-        error: message,
-      });
-    }
+  if (process.env.SMTP_STARTTLS === 'false') {
+    return { disabledCommands: ['STARTTLS'] };
   }
 
-  return { disabledCommands: ['STARTTLS'] };
+  const keyPath = process.env.SMTP_TLS_KEY_PATH || `${DEFAULT_CERT_DIR}/privkey.pem`;
+  const certPath = process.env.SMTP_TLS_CERT_PATH || `${DEFAULT_CERT_DIR}/fullchain.pem`;
+  const caPath = process.env.SMTP_TLS_CA_PATH || certPath;
+
+  try {
+    return {
+      key: fs.readFileSync(keyPath),
+      cert: fs.readFileSync(certPath),
+      ca: fs.readFileSync(caPath),
+    };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error('SMTP TLS certificate files unreadable — STARTTLS disabled', {
+      keyPath,
+      certPath,
+      error: message,
+    });
+
+    return { disabledCommands: ['STARTTLS'] };
+  }
 }
