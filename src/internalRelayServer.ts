@@ -72,6 +72,7 @@ export function createInternalRelayApp() {
         subject: subject || '(No Subject)',
         html,
         text,
+        replyTo: reply_to || undefined,
         messageId: message_id,
         source: 'api',
         ipAddress: req.ip,

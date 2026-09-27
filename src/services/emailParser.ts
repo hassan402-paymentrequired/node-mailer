@@ -42,6 +42,7 @@ class EmailParser {
             const to = this.extractAddress(mail.to);
             const cc = this.extractAddress(mail.cc);
             const bcc = this.extractAddress(mail.bcc);
+            const replyTo = mail.replyTo?.text || undefined;
 
             // Extract headers
             const headers = this.extractHeaders(mail.headers);
@@ -55,6 +56,7 @@ class EmailParser {
                 to,
                 cc,
                 bcc,
+                replyTo,
                 subject: mail.subject || '(No Subject)',
                 htmlBody: mail.html || undefined,
                 textBody: mail.text || undefined,

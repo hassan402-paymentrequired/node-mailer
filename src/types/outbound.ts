@@ -14,6 +14,7 @@ export interface OutboundSendPayload {
   subject: string;
   html?: string;
   text?: string;
+  replyTo?: string;
   messageId?: string;
   source: 'smtp' | 'api';
   ipAddress?: string;

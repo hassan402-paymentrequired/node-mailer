@@ -4,6 +4,7 @@ export interface ParsedEmail {
     to: string;
     cc?: string;
     bcc?: string;
+    replyTo?: string;
     subject: string;
     htmlBody?: string;
     textBody?: string;

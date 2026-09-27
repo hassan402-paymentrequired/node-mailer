@@ -213,6 +213,7 @@ class OutboundSendService {
         subject: payload.subject,
         html: htmlForDelivery ?? payload.html,
         text: payload.text,
+        replyTo: payload.replyTo,
         messageId,
         returnPath,
       });
@@ -295,6 +296,7 @@ class OutboundSendService {
       to: string;
       cc?: string;
       bcc?: string;
+      replyTo?: string;
       subject: string;
       htmlBody?: string;
       textBody?: string;
@@ -312,6 +314,7 @@ class OutboundSendService {
       subject: parsed.subject,
       html: parsed.htmlBody,
       text: parsed.textBody,
+      replyTo: parsed.replyTo,
       messageId: parsed.messageId,
       source: 'smtp',
       ipAddress,
@@ -329,6 +332,7 @@ class OutboundSendService {
     subject: string;
     html?: string;
     text?: string;
+    replyTo?: string;
     messageId: string;
     returnPath: string;
   }): Promise<void> {
@@ -376,6 +380,7 @@ class OutboundSendService {
           subject: options.subject,
           html: options.html,
           text: options.text,
+          replyTo: options.replyTo,
           messageId: options.messageId,
           envelope: {
             from: options.returnPath,
