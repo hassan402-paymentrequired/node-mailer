@@ -130,6 +130,8 @@ const TRANSIENT_ERROR_CODES = new Set([
   'ETIMEOUT',
   'ESERVFAIL',
   'EAI_AGAIN',
+  // Enforced MTA-STS policy couldn't be satisfied; only produced when MTA_STS_MODE=enforce.
+  'EMTASTS',
 ]);
 
 /**

@@ -55,6 +55,16 @@ jest.mock('./recipientStore', () => ({
 
 const statuses = () => Object.fromEntries([...recipientRows.values()].map((row) => [row.address, row.status]));
 
+// MTA-STS policy per recipient domain; only consulted when MTA_STS_MODE is set.
+const mtaStsPolicies = new Map<string, { mode: string; mx: string[]; maxAge: number }>();
+const policyFor = jest.fn(async (domain: string) => mtaStsPolicies.get(domain) ?? null);
+
+jest.mock('./mtaStsService', () => ({
+  ...jest.requireActual('./mtaStsService'),
+  __esModule: true,
+  default: { policyFor: (domain: string) => policyFor(domain) },
+}));
+
 jest.mock('./domainValidationService', () => ({
   __esModule: true,
   default: {
@@ -119,6 +129,7 @@ const rejectByHost = new Map<string, number | string>();
 // Recipient -> RCPT TO reply code, for servers that accept some recipients and not others.
 const rejectRcpt = new Map<string, number>();
 const contactedHosts: string[] = [];
+const transportOptions: Record<string, any>[] = [];
 
 jest.mock('nodemailer', () => {
   const actual = jest.requireActual('nodemailer');
@@ -126,7 +137,9 @@ jest.mock('nodemailer', () => {
   return {
     __esModule: true,
     default: {
-      createTransport: ({ host }: { host: string }) => {
+      createTransport: (transportConfig: { host: string }) => {
+        const { host } = transportConfig;
+        transportOptions.push(transportConfig);
         const transport = actual.createTransport({ streamTransport: true, buffer: true });
 
         return {
@@ -228,6 +241,10 @@ beforeEach(() => {
   rejectRcpt.clear();
   recipientRows.clear();
   contactedHosts.length = 0;
+  transportOptions.length = 0;
+  mtaStsPolicies.clear();
+  policyFor.mockClear();
+  delete process.env.MTA_STS_MODE;
   mxByDomain.clear();
   addressByDomain.clear();
   existingSend = undefined;
@@ -538,5 +555,96 @@ describe('outboundSendService MX fallback', () => {
     mxByDomain.set('slowdns.test', dnsError('ETIMEOUT'));
 
     await expect(sendTo('a@slowdns.test')).rejects.toBeInstanceOf(DeliveryDeferredError);
+  });
+});
+
+describe('outboundSendService MTA-STS', () => {
+  const sendTo = (recipient: string) =>
+    outboundSendService.send({
+      userId: 1,
+      fromAddress: 'sender@acme.io',
+      to: [recipient],
+      subject: 'Hi',
+      text: 'Hello',
+      source: 'smtp',
+    });
+
+  // primary.corp.test is outside the published policy; backup.corp.test is allowed.
+  const corpWithPolicy = (mode = 'enforce') => {
+    mxByDomain.set('corp.test', [
+      { exchange: 'primary.corp.test', priority: 10 },
+      { exchange: 'backup.corp.test', priority: 20 },
+    ]);
+    mtaStsPolicies.set('corp.test', { mode, mx: ['backup.corp.test'], maxAge: 86400 });
+  };
+
+  it('does not look anything up when MTA_STS_MODE is unset', async () => {
+    corpWithPolicy();
+
+    await sendTo('a@corp.test');
+
+    expect(policyFor).not.toHaveBeenCalled();
+    expect(contactedHosts).toEqual(['primary.corp.test']);
+    expect(transportOptions[0]).toMatchObject({ requireTLS: false, tls: { rejectUnauthorized: false } });
+  });
+
+  it('only logs in report mode', async () => {
+    process.env.MTA_STS_MODE = 'report';
+    corpWithPolicy();
+
+    await sendTo('a@corp.test');
+
+    expect(policyFor).toHaveBeenCalledWith('corp.test');
+    expect(contactedHosts).toEqual(['primary.corp.test']);
+    expect(transportOptions[0]).toMatchObject({ requireTLS: false, tls: { rejectUnauthorized: false } });
+  });
+
+  it('skips non-matching hosts and requires verified TLS in enforce mode', async () => {
+    process.env.MTA_STS_MODE = 'enforce';
+    corpWithPolicy();
+
+    await sendTo('a@corp.test');
+
+    expect(contactedHosts).toEqual(['backup.corp.test']);
+    expect(transportOptions[0]).toMatchObject({ requireTLS: true, tls: { rejectUnauthorized: true } });
+  });
+
+  it('treats a testing-mode policy as report only, even in enforce mode', async () => {
+    process.env.MTA_STS_MODE = 'enforce';
+    corpWithPolicy('testing');
+
+    await sendTo('a@corp.test');
+
+    expect(contactedHosts).toEqual(['primary.corp.test']);
+    expect(transportOptions[0]).toMatchObject({ requireTLS: false });
+  });
+
+  it('delivers normally in enforce mode when the domain has no policy', async () => {
+    process.env.MTA_STS_MODE = 'enforce';
+
+    await sendTo('a@nopolicy.test');
+
+    expect(contactedHosts).toEqual(['mx.nopolicy.test']);
+    expect(transportOptions[0]).toMatchObject({ requireTLS: false });
+  });
+
+  it('defers instead of delivering when no MX host matches an enforced policy', async () => {
+    process.env.MTA_STS_MODE = 'enforce';
+    corpWithPolicy();
+    mtaStsPolicies.set('corp.test', { mode: 'enforce', mx: ['elsewhere.test'], maxAge: 86400 });
+
+    await expect(sendTo('a@corp.test')).rejects.toBeInstanceOf(DeliveryDeferredError);
+    expect(contactedHosts).toEqual([]);
+  });
+
+  it('defers a certificate failure under an enforced policy', async () => {
+    process.env.MTA_STS_MODE = 'enforce';
+    corpWithPolicy();
+    rejectByHost.set('backup.corp.test', 'ETLS');
+
+    const error = await sendTo('a@corp.test').catch((e) => e);
+
+    expect(error).toBeInstanceOf(DeliveryDeferredError);
+    expect(error.message).toContain('MTA-STS');
   });
 });

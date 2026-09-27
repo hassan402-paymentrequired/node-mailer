@@ -23,6 +23,7 @@ import {
   formatOutboundDeliveryError,
   isTransientDeliveryError,
 } from '../utils/deliveryErrors';
+import mtaStsService, { mtaStsMode, mxMatchesPolicy } from './mtaStsService';
 import {
   applyRecipientOutcomes,
   ensureRecipientRows,
@@ -617,7 +618,13 @@ class OutboundSendService {
     deadline: number,
     mail: nodemailer.SendMailOptions,
   ): Promise<SMTPTransport.SentMessageInfo> {
-    const hosts = await this.resolveMxHosts(recipientDomain);
+    let hosts = await this.resolveMxHosts(recipientDomain);
+    const strictTls = await this.applyMtaSts(recipientDomain, hosts);
+
+    if (strictTls) {
+      hosts = strictTls.hosts;
+    }
+
     let lastError: any;
 
     for (const host of hosts) {
@@ -629,11 +636,19 @@ class OutboundSendService {
         );
       }
 
-      const transporter = this.createTransporter(host, dkimDomain);
+      const transporter = this.createTransporter(host, dkimDomain, Boolean(strictTls));
 
       try {
         return await transporter.sendMail(mail);
-      } catch (error: any) {
+      } catch (caught: any) {
+        // Under an enforced MTA-STS policy, a TLS/certificate failure is retried later
+        // (the policy or certificate may be fixed) instead of failing permanently.
+        const error =
+          strictTls && !caught.responseCode && !isTransientDeliveryError(caught)
+            ? Object.assign(new Error(`MTA-STS: secure connection to ${host} failed: ${caught.message}`), {
+                code: 'EMTASTS',
+              })
+            : caught;
         lastError = error;
 
         if (!isTransientDeliveryError(error)) {
@@ -653,6 +668,49 @@ class OutboundSendService {
     }
 
     throw lastError;
+  }
+
+  /**
+   * Look up the domain's MTA-STS policy (only when MTA_STS_MODE is not `off`).
+   * Returns the allowed hosts when an `enforce` policy must be applied, else null.
+   */
+  private async applyMtaSts(recipientDomain: string, hosts: string[]): Promise<{ hosts: string[] } | null> {
+    const mode = mtaStsMode();
+
+    if (mode === 'off') {
+      return null;
+    }
+
+    const policy = await mtaStsService.policyFor(recipientDomain).catch(() => null);
+
+    if (!policy || policy.mode === 'none') {
+      return null;
+    }
+
+    const allowed = hosts.filter((host) => mxMatchesPolicy(host, policy.mx));
+
+    if (mode === 'report' || policy.mode === 'testing') {
+      if (allowed.length < hosts.length) {
+        logger.warn('MTA-STS: MX hosts outside the policy (report only, delivery unchanged)', {
+          recipientDomain,
+          mode,
+          policyMode: policy.mode,
+          outside: hosts.filter((host) => !allowed.includes(host)),
+          policyMx: policy.mx,
+        });
+      }
+
+      return null;
+    }
+
+    if (allowed.length === 0) {
+      throw Object.assign(
+        new Error(`MTA-STS: none of ${recipientDomain}'s MX hosts match its published policy`),
+        { code: 'EMTASTS' },
+      );
+    }
+
+    return { hosts: allowed };
   }
 
   /** Mail hosts for a domain, most preferred first (RFC 5321 §5.1). */
@@ -720,7 +778,7 @@ class OutboundSendService {
     throw new Error(`No MX records found for ${recipientDomain} and it has no address to deliver to`);
   }
 
-  private createTransporter(host: string, dkimDomain: string) {
+  private createTransporter(host: string, dkimDomain: string, strictTls = false) {
     return nodemailer.createTransport({
       host,
       port: 25,
@@ -730,8 +788,11 @@ class OutboundSendService {
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 60_000,
+      // Opportunistic STARTTLS without certificate checks (the norm between mail servers),
+      // unless an enforced MTA-STS policy requires verified TLS.
+      requireTLS: strictTls,
       tls: {
-        rejectUnauthorized: false,
+        rejectUnauthorized: strictTls,
       },
       dkim: this.dkimOptions(dkimDomain) ?? undefined,
     });
