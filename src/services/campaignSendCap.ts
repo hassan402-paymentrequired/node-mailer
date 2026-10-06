@@ -36,8 +36,12 @@ export function resetCampaignSendCaps(): void {
 
 /**
  * Sliding-window cap for campaign/bulk sends only. A limit of 0 disables that cap.
- * Counts are in-process, so one node-mailer process is the global budget.
- * Over-cap sends are deferred (retried later) and do not occupy transactional capacity.
+ * Counts live in this process. Phase 0 assumes a single node-mailer process
+ * (`npm start` / one Node): CAMPAIGN_GLOBAL_SENDS_PER_MINUTE is that process's
+ * budget, not a cluster total. Before running more than one instance, move
+ * these caps to a shared store (for example Redis). Otherwise 120/minute
+ * becomes 120 per process. Over-cap sends are deferred and do not occupy
+ * transactional capacity.
  */
 export function assertCampaignSendCapacity(workspaceId: string | null, recipientCount: number): void {
   const count = Math.max(0, Math.floor(recipientCount));
