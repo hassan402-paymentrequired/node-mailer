@@ -17,6 +17,16 @@ describe('campaign send caps', () => {
     expect(() => assertCampaignSendCapacity('other', 1)).not.toThrow();
   });
 
+  it('defaults the global cap to 60 per minute', () => {
+    process.env.CAMPAIGN_WORKSPACE_SENDS_PER_MINUTE = '0';
+
+    for (let i = 0; i < 60; i += 1) {
+      assertCampaignSendCapacity(`ws-${i % 3}`, 1);
+    }
+
+    expect(() => assertCampaignSendCapacity('ws-extra', 1)).toThrow(/global send cap/);
+  });
+
   it('enforces the global cap across workspaces', () => {
     process.env.CAMPAIGN_GLOBAL_SENDS_PER_MINUTE = '2';
     process.env.CAMPAIGN_WORKSPACE_SENDS_PER_MINUTE = '10';

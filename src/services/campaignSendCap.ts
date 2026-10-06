@@ -1,7 +1,7 @@
 import { DeliveryDeferredError } from '../utils/deliveryErrors';
 
 const WINDOW_MS = 60_000;
-const DEFAULT_GLOBAL_PER_MINUTE = 120;
+const DEFAULT_GLOBAL_PER_MINUTE = 60;
 const DEFAULT_WORKSPACE_PER_MINUTE = 20;
 
 const globalStamps: number[] = [];
@@ -39,8 +39,8 @@ export function resetCampaignSendCaps(): void {
  * Counts live in this process. Phase 0 assumes a single node-mailer process
  * (`npm start` / one Node): CAMPAIGN_GLOBAL_SENDS_PER_MINUTE is that process's
  * budget, not a cluster total. Before running more than one instance, move
- * these caps to a shared store (for example Redis). Otherwise 120/minute
- * becomes 120 per process. Over-cap sends are deferred and do not occupy
+ * these caps to a shared store (for example Redis). Otherwise 60/minute
+ * becomes 60 per process. Over-cap sends are deferred and do not occupy
  * transactional capacity.
  */
 export function assertCampaignSendCapacity(workspaceId: string | null, recipientCount: number): void {
