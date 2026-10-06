@@ -3,6 +3,7 @@ import type { ParsedEmail } from '../types/email';
 import { parseBounceFromEmail } from './bounceParser';
 import { recordEmailSendEvent } from './laravelInternalClient';
 import { listRecipientRows, markRecipientBounced } from './recipientStore';
+import { isUnknownColumn } from '../utils/mysqlErrors';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
 
@@ -68,6 +69,7 @@ class BounceHandler {
         emailSend.user_id as number,
         bouncedRecipient,
         emailSendId,
+        (emailSend.workspace_id as string | null | undefined) ?? null,
       );
     }
 
@@ -91,16 +93,15 @@ class BounceHandler {
     userId: number,
     emailAddress: string,
     sourceSendId: string,
+    workspaceId: string | null,
   ): Promise<void> {
-    const existing = await db('suppressions')
-      .where({ user_id: userId, email_address: emailAddress })
-      .first();
+    const existing = await this.findSuppression(userId, emailAddress, workspaceId);
 
     if (existing) {
       return;
     }
 
-    await db('suppressions').insert({
+    const row: Record<string, unknown> = {
       id: ulid(),
       user_id: userId,
       email_address: emailAddress,
@@ -108,7 +109,48 @@ class BounceHandler {
       source_send_id: sourceSendId,
       created_at: new Date(),
       updated_at: new Date(),
-    });
+    };
+
+    if (workspaceId) {
+      row.workspace_id = workspaceId;
+    }
+
+    try {
+      await db('suppressions').insert(row);
+    } catch (error) {
+      if (row.workspace_id && isUnknownColumn(error, 'workspace_id')) {
+        delete row.workspace_id;
+        await db('suppressions').insert(row);
+
+        return;
+      }
+
+      throw error;
+    }
+  }
+
+  private async findSuppression(userId: number, emailAddress: string, workspaceId: string | null) {
+    try {
+      const query = db('suppressions').where({ email_address: emailAddress });
+
+      if (workspaceId) {
+        query.where((builder: any) => {
+          builder.where('workspace_id', workspaceId).orWhere((legacy: any) => {
+            legacy.where('user_id', userId).whereNull('workspace_id');
+          });
+        });
+      } else {
+        query.where({ user_id: userId });
+      }
+
+      return await query.first();
+    } catch (error) {
+      if (workspaceId && isUnknownColumn(error, 'workspace_id')) {
+        return db('suppressions').where({ user_id: userId, email_address: emailAddress }).first();
+      }
+
+      throw error;
+    }
   }
 
   private parseJsonArray(value: unknown): string[] {

@@ -1,15 +1,18 @@
-const BOUNCE_DOMAIN = (process.env.BOUNCE_ADDRESS_DOMAIN || 'app.mailvoidr.com').toLowerCase();
+import { bounceDomains } from '../services/sendingProfile';
 
-const BOUNCE_RECIPIENT_RE = new RegExp(
-  `^bounce\\+([0-9a-hjkmnp-tv-z]{26})@${BOUNCE_DOMAIN.replace(/\./g, '\\.')}$`,
-  'i',
-);
+const LOCAL_PART = /^bounce\+([0-9a-hjkmnp-tv-z]{26})@(.+)$/i;
 
 export function parseBounceRecipient(address: string): { emailSendId: string } | null {
   const normalized = address.trim().toLowerCase();
-  const match = normalized.match(BOUNCE_RECIPIENT_RE);
+  const match = normalized.match(LOCAL_PART);
 
   if (!match) {
+    return null;
+  }
+
+  const domain = match[2].toLowerCase();
+
+  if (!bounceDomains().includes(domain)) {
     return null;
   }
 

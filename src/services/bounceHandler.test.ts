@@ -2,20 +2,33 @@ import type { ParsedEmail } from '../types/email';
 
 let emailSend: Record<string, unknown> | undefined;
 const sendUpdates: Record<string, unknown>[] = [];
+const suppressionInserts: Record<string, unknown>[] = [];
+let suppressionExisting: Record<string, unknown> | undefined;
 const rows = new Map<string, string>();
 const events: { event: string; payload?: Record<string, unknown> }[] = [];
 
 jest.mock('../config/database', () => {
-  const chain = {
-    where: () => chain,
+  const emailChain = {
+    where: () => emailChain,
     first: async () => emailSend,
-    insert: async () => undefined,
     update: async (values: Record<string, unknown>) => {
       sendUpdates.push(values);
     },
   };
+  const suppressionChain = {
+    where: () => suppressionChain,
+    whereNull: () => suppressionChain,
+    orWhere: () => suppressionChain,
+    first: async () => suppressionExisting,
+    insert: async (values: Record<string, unknown>) => {
+      suppressionInserts.push(values);
+    },
+  };
 
-  return { __esModule: true, default: () => chain };
+  return {
+    __esModule: true,
+    default: (table: string) => (table === 'suppressions' ? suppressionChain : emailChain),
+  };
 });
 
 jest.mock('./recipientStore', () => ({
@@ -38,13 +51,14 @@ jest.mock('./laravelInternalClient', () => ({
 }));
 
 let bounceRecipient: string | null = null;
+let hardBounce = false;
 
 jest.mock('./bounceParser', () => ({
   parseBounceFromEmail: () => ({
     recipient: bounceRecipient,
     statusCode: '5.1.1',
     diagnostic: 'user unknown',
-    isHardBounce: false,
+    isHardBounce: hardBounce,
   }),
 }));
 
@@ -57,7 +71,10 @@ beforeEach(() => {
   sendUpdates.length = 0;
   rows.clear();
   events.length = 0;
+  suppressionInserts.length = 0;
+  suppressionExisting = undefined;
   bounceRecipient = null;
+  hardBounce = false;
 });
 
 describe('bounceHandler', () => {
@@ -99,5 +116,22 @@ describe('bounceHandler', () => {
 
     expect(sendUpdates[0].status).toBe('bounced');
     expect(events[0].payload).toMatchObject({ recipient: 'a@one.test' });
+  });
+
+  it('stores a hard-bounce suppression on the send workspace', async () => {
+    emailSend = { ...emailSend, workspace_id: 'ws-9', to_addresses: '["a@one.test"]' };
+    rows.set('a@one.test', 'delivered');
+    bounceRecipient = 'a@one.test';
+    hardBounce = true;
+
+    await bounceHandler.process('01SEND', parsed);
+
+    expect(suppressionInserts[0]).toMatchObject({
+      user_id: 1,
+      workspace_id: 'ws-9',
+      email_address: 'a@one.test',
+      reason: 'hard_bounce',
+      source_send_id: '01SEND',
+    });
   });
 });
