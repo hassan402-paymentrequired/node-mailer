@@ -14,6 +14,12 @@ type TrackingPayload = {
   exp: number;
 };
 
+function normalizeTrackingBase(raw: string): string {
+  const base = raw.replace(/\/$/, '');
+
+  return base.endsWith('/t') ? base : `${base}/t`;
+}
+
 function resolveTrackingBaseUrl(): string {
   const raw =
     process.env.MAILVOIDR_TRACKING_URL ||
@@ -23,9 +29,16 @@ function resolveTrackingBaseUrl(): string {
     process.env.APP_URL ||
     'http://127.0.0.1:8000';
 
-  const base = raw.replace(/\/$/, '');
+  return normalizeTrackingBase(raw);
+}
 
-  return base.endsWith('/t') ? base : `${base}/t`;
+/** Bulk tracking host when the sending profile has one; otherwise the transactional host. */
+export function trackingBaseUrlForProfile(bulkTrackingUrl?: string): string {
+  if (bulkTrackingUrl?.trim()) {
+    return normalizeTrackingBase(bulkTrackingUrl.trim());
+  }
+
+  return resolveTrackingBaseUrl();
 }
 
 function resolveSigningKey(): string {

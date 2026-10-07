@@ -1,3 +1,7 @@
+import { generateKeyPairSync } from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { Readable } from 'stream';
 import { simpleParser } from 'mailparser';
 
@@ -65,17 +69,20 @@ jest.mock('./mtaStsService', () => ({
   default: { policyFor: (domain: string) => policyFor(domain) },
 }));
 
+const findSuppressedRecipients = jest.fn(async () => [] as string[]);
+
 jest.mock('./domainValidationService', () => ({
   __esModule: true,
   default: {
     isFromAddressAllowed: async () => true,
-    findSuppressedRecipients: async () => [],
+    findSuppressedRecipients: (...args: unknown[]) => findSuppressedRecipients(...(args as [])),
     findVerifiedDomainId: async () => null,
     resolveDkimSigningDomain: async () => 'example.com',
   },
 }));
 
 const assertCanSend = jest.fn(async () => undefined);
+const hasFeature = jest.fn(async () => false);
 
 jest.mock('./planQuotaService', () => ({
   __esModule: true,
@@ -83,7 +90,7 @@ jest.mock('./planQuotaService', () => ({
     resolveWorkspaceId: async () => 'ws1',
     assertSendRateLimit: async () => undefined,
     assertCanSend: (...args: unknown[]) => assertCanSend(...(args as [])),
-    hasFeature: async () => false,
+    hasFeature: (...args: unknown[]) => hasFeature(...(args as [])),
     emailUsage: async () => null,
   },
 }));
@@ -123,7 +130,7 @@ jest.mock('dns/promises', () => ({
 }));
 
 // Swap the MX transport for an in-memory stream transport and keep what it builds.
-const delivered: { envelope: { to: string[] }; raw: Buffer; host?: string }[] = [];
+const delivered: { envelope: { from?: string; to: string[] }; raw: Buffer; host?: string }[] = [];
 // MX host -> SMTP reply code (number) or connection error code (string) it fails with.
 const rejectByHost = new Map<string, number | string>();
 // Recipient -> RCPT TO reply code, for servers that accept some recipients and not others.
@@ -137,10 +144,14 @@ jest.mock('nodemailer', () => {
   return {
     __esModule: true,
     default: {
-      createTransport: (transportConfig: { host: string }) => {
+      createTransport: (transportConfig: { host: string; dkim?: object }) => {
         const { host } = transportConfig;
         transportOptions.push(transportConfig);
-        const transport = actual.createTransport({ streamTransport: true, buffer: true });
+        const transport = actual.createTransport({
+          streamTransport: true,
+          buffer: true,
+          ...(transportConfig.dkim ? { dkim: transportConfig.dkim } : {}),
+        });
 
         return {
           sendMail: async (options: unknown) => {
@@ -194,6 +205,8 @@ import emailParser from './emailParser';
 
 const line = (mail: ParsedMail, key: string) => mail.headerLines.find((h) => h.key === key)?.line;
 import outboundSendService from './outboundSendService';
+import { resetCampaignSendCaps } from './campaignSendCap';
+import { clearSendingProfileCache } from './sendingProfile';
 import { DeliveryDeferredError, DeliveryFailedError } from '../utils/deliveryErrors';
 
 const submission = [
@@ -249,6 +262,23 @@ beforeEach(() => {
   addressByDomain.clear();
   existingSend = undefined;
   assertCanSend.mockClear();
+  hasFeature.mockReset();
+  hasFeature.mockResolvedValue(false);
+  findSuppressedRecipients.mockReset();
+  findSuppressedRecipients.mockResolvedValue([]);
+  resetCampaignSendCaps();
+  clearSendingProfileCache();
+  delete process.env.DKIM_SELECTOR;
+  delete process.env.DKIM_PRIVATE_KEY_PATH;
+  delete process.env.DKIM_BULK_SELECTOR;
+  delete process.env.DKIM_BULK_PRIVATE_KEY_PATH;
+  delete process.env.BULK_BOUNCE_ADDRESS_DOMAIN;
+  delete process.env.BOUNCE_ADDRESS_DOMAIN;
+  delete process.env.MAILVOIDR_BULK_TRACKING_URL;
+  delete process.env.MAILVOIDR_TRACKING_URL;
+  delete process.env.MAILVOIDR_TRACKING_SIGNING_KEY;
+  delete process.env.CAMPAIGN_GLOBAL_SENDS_PER_MINUTE;
+  delete process.env.CAMPAIGN_WORKSPACE_SENDS_PER_MINUTE;
 });
 
 describe('outboundSendService.sendFromParsedEmail', () => {
@@ -646,5 +676,258 @@ describe('outboundSendService MTA-STS', () => {
 
     expect(error).toBeInstanceOf(DeliveryDeferredError);
     expect(error.message).toContain('MTA-STS');
+  });
+});
+
+function dkimParam(raw: Buffer, name: string): string {
+  const unfolded = raw.toString('utf8').replace(/\r?\n[ \t]+/g, ' ');
+  const header = unfolded.match(/^DKIM-Signature:.*$/im)?.[0] ?? '';
+  const match = header.match(new RegExp(`(?:^|;)\\s*${name}=([^;]+)`, 'i'));
+
+  return (match?.[1] ?? '').trim().toLowerCase();
+}
+
+function writeDkimKey(name: string): string {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const file = path.join(os.tmpdir(), `mailvoidr-${name}-${process.pid}.pem`);
+  fs.writeFileSync(file, pem);
+
+  return file;
+}
+
+describe('outboundSendService relay headers, DKIM, and campaign caps', () => {
+  const listHeaders = [
+    { key: 'List-Unsubscribe', value: '<https://example.com/u/abc>, <mailto:unsub@example.com>' },
+    { key: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' },
+    { key: 'List-ID', value: '<news.example.com>' },
+    { key: 'Received', value: 'from evil' },
+  ];
+
+  it('puts relay list headers on the message and drops trace headers', async () => {
+    existingSend = {
+      id: '01SEND',
+      user_id: 1,
+      workspace_id: 'ws1',
+      status: 'queued',
+      message_id: '<relay@test>',
+      return_path: 'bounce+01SEND@app.mailvoidr.com',
+    };
+
+    await outboundSendService.send({
+      userId: 1,
+      emailSendId: '01SEND',
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Newsletter',
+      text: 'Hello',
+      source: 'api',
+      headers: listHeaders,
+      workspaceId: 'ws1',
+      messageType: 'campaign',
+    });
+
+    const mail = await simpleParser(delivered[0].raw);
+
+    expect(line(mail, 'list-unsubscribe')).toContain('https://example.com/u/abc');
+    expect(line(mail, 'list-unsubscribe-post')).toBe('List-Unsubscribe-Post: List-Unsubscribe=One-Click');
+    expect(line(mail, 'list-id')).toContain('news.example.com');
+    expect(mail.headers.has('received')).toBe(false);
+    expect(findSuppressedRecipients).toHaveBeenCalledWith(1, ['a@one.test'], 'ws1');
+  });
+
+  it('signs List-Unsubscribe, List-Unsubscribe-Post, and List-ID with the bulk selector', async () => {
+    process.env.DKIM_SELECTOR = 'mail';
+    process.env.DKIM_PRIVATE_KEY_PATH = writeDkimKey('transactional');
+    process.env.DKIM_BULK_SELECTOR = 'bulk';
+    process.env.DKIM_BULK_PRIVATE_KEY_PATH = writeDkimKey('bulk');
+    clearSendingProfileCache();
+    existingSend = {
+      id: '01SEND',
+      user_id: 1,
+      workspace_id: 'ws1',
+      status: 'queued',
+      message_id: '<relay@test>',
+      return_path: 'bounce+01SEND@bulk.mailvoidr.test',
+    };
+
+    await outboundSendService.send({
+      userId: 1,
+      emailSendId: '01SEND',
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Newsletter',
+      text: 'Hello',
+      source: 'api',
+      headers: listHeaders,
+      messageType: 'bulk',
+    });
+
+    expect(transportOptions[0].dkim).toMatchObject({ keySelector: 'bulk', domainName: 'example.com' });
+    expect(dkimParam(delivered[0].raw, 's')).toBe('bulk');
+    const signed = dkimParam(delivered[0].raw, 'h').split(':');
+    expect(signed).toEqual(expect.arrayContaining(['list-unsubscribe', 'list-unsubscribe-post', 'list-id']));
+  });
+
+  it('keeps the transactional selector and signs mail that has no list headers', async () => {
+    process.env.DKIM_SELECTOR = 'mail';
+    process.env.DKIM_PRIVATE_KEY_PATH = writeDkimKey('transactional');
+    process.env.DKIM_BULK_SELECTOR = 'bulk';
+    process.env.DKIM_BULK_PRIVATE_KEY_PATH = writeDkimKey('bulk');
+    clearSendingProfileCache();
+    existingSend = {
+      id: '01SEND',
+      user_id: 1,
+      workspace_id: 'ws1',
+      status: 'queued',
+      message_id: '<relay@test>',
+      return_path: 'bounce+01SEND@app.mailvoidr.com',
+    };
+
+    await outboundSendService.send({
+      userId: 1,
+      emailSendId: '01SEND',
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Reset',
+      text: 'Hello',
+      source: 'api',
+    });
+
+    expect(transportOptions[0].dkim.keySelector).toBe('mail');
+    expect(dkimParam(delivered[0].raw, 's')).toBe('mail');
+    const signed = dkimParam(delivered[0].raw, 'h').split(':');
+    expect(signed).toEqual(expect.arrayContaining(['from', 'subject', 'to']));
+    expect(signed).not.toContain('list-unsubscribe');
+    expect(signed).not.toContain('list-unsubscribe-post');
+  });
+
+  it('uses the bulk return-path domain when the send has none yet', async () => {
+    process.env.BOUNCE_ADDRESS_DOMAIN = 'bounce.mailvoidr.test';
+    process.env.BULK_BOUNCE_ADDRESS_DOMAIN = 'bulk.mailvoidr.test';
+
+    await outboundSendService.send({
+      userId: 1,
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Hi',
+      text: 'Hello',
+      source: 'smtp',
+      messageType: 'campaign',
+    });
+
+    expect(delivered[0].envelope.from).toMatch(/@bulk\.mailvoidr\.test$/i);
+
+    delivered.length = 0;
+    recipientRows.clear();
+
+    await outboundSendService.send({
+      userId: 1,
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Hi',
+      text: 'Hello',
+      source: 'smtp',
+    });
+
+    expect(delivered[0].envelope.from).toMatch(/@bounce\.mailvoidr\.test$/i);
+  });
+
+  it('keeps a return path already stored on the send', async () => {
+    process.env.BULK_BOUNCE_ADDRESS_DOMAIN = 'bulk.mailvoidr.test';
+    existingSend = {
+      id: '01SEND',
+      user_id: 1,
+      workspace_id: 'ws1',
+      status: 'queued',
+      message_id: '<relay@test>',
+      return_path: 'bounce+01SEND@app.mailvoidr.com',
+    };
+
+    await outboundSendService.send({
+      userId: 1,
+      emailSendId: '01SEND',
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Hi',
+      text: 'Hello',
+      source: 'api',
+      messageType: 'campaign',
+    });
+
+    expect(delivered[0].envelope.from).toBe('bounce+01SEND@app.mailvoidr.com');
+  });
+
+  it('rewrites SMTP tracking links onto the bulk host for campaign mail', async () => {
+    process.env.MAILVOIDR_TRACKING_URL = 'https://track.mailvoidr.test';
+    process.env.MAILVOIDR_BULK_TRACKING_URL = 'https://bulk.mailvoidr.test';
+    process.env.MAILVOIDR_TRACKING_SIGNING_KEY = 'test-key';
+    hasFeature.mockResolvedValue(true);
+
+    await outboundSendService.send({
+      userId: 1,
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Hi',
+      html: '<html><body><a href="https://example.com/a">x</a></body></html>',
+      source: 'smtp',
+      messageType: 'campaign',
+    });
+
+    const campaign = await simpleParser(delivered[0].raw);
+    expect(campaign.html).toContain('https://bulk.mailvoidr.test/t/');
+    expect(campaign.html).not.toContain('https://track.mailvoidr.test/');
+
+    delivered.length = 0;
+    recipientRows.clear();
+
+    await outboundSendService.send({
+      userId: 1,
+      fromAddress: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Hi',
+      html: '<html><body><a href="https://example.com/a">x</a></body></html>',
+      source: 'smtp',
+    });
+
+    const transactional = await simpleParser(delivered[0].raw);
+    expect(transactional.html).toContain('https://track.mailvoidr.test/t/');
+    expect(transactional.html).not.toContain('https://bulk.mailvoidr.test/');
+  });
+
+  it('defers campaign mail over the workspace cap and still sends transactional mail', async () => {
+    process.env.CAMPAIGN_WORKSPACE_SENDS_PER_MINUTE = '1';
+    process.env.CAMPAIGN_GLOBAL_SENDS_PER_MINUTE = '100';
+    resetCampaignSendCaps();
+
+    const sendOne = (id: string, messageType?: 'campaign' | 'transactional') => {
+      existingSend = {
+        id,
+        user_id: 1,
+        workspace_id: 'ws-cap',
+        status: 'queued',
+        message_id: `<${id}@test>`,
+        return_path: `bounce+${id}@test`,
+      };
+      recipientRows.clear();
+
+      return outboundSendService.send({
+        userId: 1,
+        emailSendId: id,
+        fromAddress: 'sender@acme.io',
+        to: ['a@one.test'],
+        subject: 'Hi',
+        text: 'Hello',
+        source: 'api',
+        messageType,
+        workspaceId: 'ws-cap',
+      });
+    };
+
+    await sendOne('01CAMP1', 'campaign');
+    const deferred = await sendOne('01CAMP2', 'campaign').catch((error) => error);
+    expect(deferred).toBeInstanceOf(DeliveryDeferredError);
+    expect(deferred.message).toContain('workspace');
+    await expect(sendOne('01TRANS', 'transactional')).resolves.toMatchObject({ emailSendId: '01TRANS' });
   });
 });

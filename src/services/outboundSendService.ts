@@ -1,10 +1,8 @@
-import crypto from 'crypto';
 import dns from 'dns/promises';
-import fs from 'fs';
 import nodemailer from 'nodemailer';
 import db from '../config/database';
 import domainValidationService from './domainValidationService';
-import { applyEmailTracking } from './emailTrackingService';
+import { applyEmailTracking, trackingBaseUrlForProfile } from './emailTrackingService';
 import { recordEmailSendEvent } from './laravelInternalClient';
 import planQuotaService from './planQuotaService';
 import { smtpLogService } from './outboundStorage';
@@ -33,14 +31,15 @@ import {
   type RecipientOutcome,
 } from './recipientStore';
 import { forwardableHeaders } from '../utils/forwardableHeaders';
+import { isCampaignMessage, normalizeMessageType } from '../utils/messageType';
 import logger from '../utils/logger';
 import { ulid } from 'ulid';
 import { v4 as uuidv4 } from 'uuid';
+import { assertCampaignSendCapacity } from './campaignSendCap';
+import { dkimOptionsFor, logDkimStartup, resolveSendingProfile, type SendingProfile } from './sendingProfile';
 
 const BOUNCE_DOMAIN = process.env.BOUNCE_ADDRESS_DOMAIN || 'app.mailvoidr.com';
 const MESSAGE_ID_DOMAIN = (process.env.MAILVOIDR_DOMAIN || 'mailvoidr.com').toLowerCase();
-const DKIM_SELECTOR = process.env.DKIM_SELECTOR || 'mail';
-const DKIM_KEY_PATH = process.env.DKIM_PRIVATE_KEY_PATH || '';
 /** How many MX hosts to try per domain before giving up for this attempt. */
 const MAX_MX_HOSTS = 5;
 /**
@@ -120,65 +119,8 @@ function recipientOutcomes(
 }
 
 class OutboundSendService {
-  private dkimPrivateKey: string | null = null;
-
   constructor() {
-    this.loadDkimKey();
-  }
-
-  private loadDkimKey(): void {
-    if (!DKIM_KEY_PATH) {
-      logger.warn('DKIM_PRIVATE_KEY_PATH not set — outbound mail will not be DKIM signed');
-
-      return;
-    }
-
-    try {
-      const key = fs.readFileSync(DKIM_KEY_PATH, 'utf8').trim();
-
-      if (!this.validateDkimPrivateKey(key)) {
-        logger.error('DKIM private key loaded but failed signing test — mail will not be DKIM signed', {
-          path: DKIM_KEY_PATH,
-          hint: 'Key must be PEM RSA (-----BEGIN RSA PRIVATE KEY----- or -----BEGIN PRIVATE KEY-----)',
-        });
-        this.dkimPrivateKey = null;
-
-        return;
-      }
-
-      this.dkimPrivateKey = key;
-      logger.info('DKIM private key loaded for outbound sending', {
-        path: DKIM_KEY_PATH,
-        selector: DKIM_SELECTOR,
-      });
-    } catch (error: any) {
-      logger.warn('Failed to load DKIM private key', { error: error.message, path: DKIM_KEY_PATH });
-    }
-  }
-
-  /** Nodemailer silently skips DKIM if crypto.sign fails — validate at startup. */
-  private validateDkimPrivateKey(key: string): boolean {
-    try {
-      const signer = crypto.createSign('RSA-SHA256');
-      signer.update('mailvoidr-dkim-check');
-      signer.sign(key, 'base64');
-
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private dkimOptions(dkimDomain: string) {
-    if (!this.dkimPrivateKey) {
-      return undefined;
-    }
-
-    return {
-      domainName: dkimDomain,
-      keySelector: DKIM_SELECTOR,
-      privateKey: this.dkimPrivateKey,
-    };
+    logDkimStartup();
   }
 
   async send(payload: OutboundSendPayload): Promise<OutboundSendResult> {
@@ -228,7 +170,12 @@ class OutboundSendService {
       throw new Error('Email send already processed');
     }
 
-    const workspaceId = existingSend?.workspace_id ?? (await planQuotaService.resolveWorkspaceId(payload.userId));
+    const workspaceId =
+      (existingSend?.workspace_id as string | undefined) ||
+      payload.workspaceId ||
+      (await planQuotaService.resolveWorkspaceId(payload.userId));
+    const messageType = normalizeMessageType(payload.messageType ?? existingSend?.message_type);
+    const profile = resolveSendingProfile(messageType);
 
     // New SMTP submissions only — Laravel dashboard/API relay already rate-limited
     // and arrives with an existing email_sends row.
@@ -245,14 +192,19 @@ class OutboundSendService {
     const suppressed = await domainValidationService.findSuppressedRecipients(
       payload.userId,
       allRecipients,
+      workspaceId,
     );
 
     if (suppressed.length > 0) {
       throw new Error(`Recipient suppressed: ${suppressed.join(', ')}`);
     }
 
+    if (isCampaignMessage(messageType)) {
+      assertCampaignSendCapacity(workspaceId, allRecipients.length);
+    }
+
     const messageId = payload.messageId || existingSend?.message_id || `<${uuidv4()}@${MESSAGE_ID_DOMAIN}>`;
-    const returnPath = existingSend?.return_path || `bounce+${emailSendId}@${BOUNCE_DOMAIN}`;
+    const returnPath = existingSend?.return_path || `bounce+${emailSendId}@${profile.bounceDomain}`;
     const verifiedDomainId =
       existingSend?.verified_domain_id ??
       (await domainValidationService.findVerifiedDomainId(payload.userId, fromAddress));
@@ -271,6 +223,7 @@ class OutboundSendService {
       htmlForDelivery = applyEmailTracking(emailSendId, rawHtml!, {
         trackOpens,
         trackClicks,
+        baseUrl: trackingBaseUrlForProfile(profile.trackingBaseUrl),
       });
     }
 
@@ -327,6 +280,7 @@ class OutboundSendService {
       messageId,
       returnPath,
       skipRecipients: settled,
+      profile,
     });
 
     await applyRecipientOutcomes(emailSendId, outcomes);
@@ -531,18 +485,20 @@ class OutboundSendService {
     returnPath: string;
     /** Recipients a previous attempt already delivered to. */
     skipRecipients?: string[];
+    profile: SendingProfile;
   }): Promise<RecipientOutcome[]> {
     const dkimDomain = await domainValidationService.resolveDkimSigningDomain(
       options.userId,
       options.fromAddress,
     );
-    const dkim = this.dkimOptions(dkimDomain);
+    const dkim = dkimOptionsFor(dkimDomain, options.profile);
 
     if (dkim) {
       logger.info('DKIM signing enabled for delivery', {
         from: options.fromAddress,
         dkimDomain,
-        selector: DKIM_SELECTOR,
+        selector: options.profile.selector,
+        messageType: options.profile.messageType,
       });
     } else {
       logger.warn('DKIM signing skipped for delivery', { from: options.fromAddress });
@@ -565,7 +521,7 @@ class OutboundSendService {
       const recipientsOnDomain = [...new Set([...onDomain(to), ...onDomain(cc), ...onDomain(bcc)])];
 
       try {
-        const info = await this.sendViaMx(recipientDomain, dkimDomain, deadline, {
+        const info = await this.sendViaMx(recipientDomain, dkim, deadline, {
           from: options.fromName
             ? { name: options.fromName, address: options.fromAddress }
             : options.fromAddress,
@@ -614,7 +570,7 @@ class OutboundSendService {
    */
   private async sendViaMx(
     recipientDomain: string,
-    dkimDomain: string,
+    dkim: ReturnType<typeof dkimOptionsFor>,
     deadline: number,
     mail: nodemailer.SendMailOptions,
   ): Promise<SMTPTransport.SentMessageInfo> {
@@ -636,7 +592,7 @@ class OutboundSendService {
         );
       }
 
-      const transporter = this.createTransporter(host, dkimDomain, Boolean(strictTls));
+      const transporter = this.createTransporter(host, dkim, Boolean(strictTls));
 
       try {
         return await transporter.sendMail(mail);
@@ -778,7 +734,7 @@ class OutboundSendService {
     throw new Error(`No MX records found for ${recipientDomain} and it has no address to deliver to`);
   }
 
-  private createTransporter(host: string, dkimDomain: string, strictTls = false) {
+  private createTransporter(host: string, dkim: ReturnType<typeof dkimOptionsFor>, strictTls = false) {
     return nodemailer.createTransport({
       host,
       port: 25,
@@ -794,7 +750,7 @@ class OutboundSendService {
       tls: {
         rejectUnauthorized: strictTls,
       },
-      dkim: this.dkimOptions(dkimDomain) ?? undefined,
+      dkim,
     });
   }
 }

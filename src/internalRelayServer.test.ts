@@ -42,6 +42,51 @@ describe('internal relay /relay', () => {
 
     expect(send.mock.calls[0][0].replyTo).toBeUndefined();
   });
+
+  it('forwards list headers, workspace id, and campaign message type', async () => {
+    const res = await post({
+      workspace_id: 'ws-9',
+      message_type: 'bulk',
+      headers: {
+        'List-Unsubscribe': '<https://example.com/u/1>, <mailto:u@example.com>',
+        'List-ID': '<news.example.com>',
+        Received: 'from evil',
+      },
+      list_unsubscribe_post: 'List-Unsubscribe=One-Click',
+    });
+
+    expect(res.status).toBe(200);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: 'ws-9',
+        messageType: 'campaign',
+        headers: [
+          { key: 'List-Unsubscribe', value: '<https://example.com/u/1>, <mailto:u@example.com>' },
+          { key: 'List-ID', value: '<news.example.com>' },
+          { key: 'List-Unsubscribe-Post', value: 'List-Unsubscribe=One-Click' },
+        ],
+      }),
+    );
+  });
+
+  it('lets explicit list fields override the headers map', async () => {
+    await post({
+      headers: { 'List-Unsubscribe': '<https://old.example/u>' },
+      list_unsubscribe: '<https://new.example/u>',
+    });
+
+    expect(send.mock.calls[0][0].headers).toEqual([
+      { key: 'List-Unsubscribe', value: '<https://new.example/u>' },
+    ]);
+  });
+
+  it('treats a missing message type as transactional', async () => {
+    await post({});
+
+    expect(send.mock.calls[0][0].messageType).toBeUndefined();
+    expect(send.mock.calls[0][0].headers).toEqual([]);
+    expect(send.mock.calls[0][0].workspaceId).toBeUndefined();
+  });
 });
 
 describe('internal relay deferrals', () => {

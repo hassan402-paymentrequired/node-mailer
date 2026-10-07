@@ -1,6 +1,8 @@
 import db from '../config/database';
 import ipWhitelistService from './ipWhitelistService';
 import { extractDomainFromAddress } from '../utils/emailAddresses';
+import { isUnknownColumn } from '../utils/mysqlErrors';
+import logger from '../utils/logger';
 
 const MAILVOIDR_DOMAIN = (process.env.MAILVOIDR_DOMAIN || 'mailvoidr.com').toLowerCase();
 
@@ -120,17 +122,57 @@ class DomainValidationService {
     return extractDomainFromAddress(fromAddress);
   }
 
-  async findSuppressedRecipients(userId: number, recipients: string[]): Promise<string[]> {
+  /**
+   * Suppressions are workspace-scoped. Legacy rows (workspace_id null) still match
+   * the sending user until Laravel backfills them. If the column is not migrated
+   * yet, fall back to the user_id lookup.
+   */
+  async findSuppressedRecipients(
+    userId: number,
+    recipients: string[],
+    workspaceId?: string | null,
+  ): Promise<string[]> {
     if (recipients.length === 0) {
       return [];
     }
 
     const normalized = recipients.map((email) => email.toLowerCase());
 
-    return db('suppressions')
-      .where('user_id', userId)
-      .whereIn('email_address', normalized)
-      .pluck('email_address');
+    try {
+      return await this.querySuppressed(userId, normalized, workspaceId);
+    } catch (error) {
+      if (workspaceId && isUnknownColumn(error, 'workspace_id')) {
+        logger.warn('suppressions.workspace_id is missing — suppression check fell back to user_id', {
+          userId,
+        });
+
+        return this.querySuppressed(userId, normalized, null);
+      }
+
+      throw error;
+    }
+  }
+
+  private async querySuppressed(
+    userId: number,
+    normalized: string[],
+    workspaceId?: string | null,
+  ): Promise<string[]> {
+    const query = db('suppressions').whereIn('email_address', normalized);
+
+    if (workspaceId) {
+      query.where((builder: any) => {
+        builder.where('workspace_id', workspaceId).orWhere((legacy: any) => {
+          legacy.where('user_id', userId).whereNull('workspace_id');
+        });
+      });
+    } else {
+      query.where('user_id', userId);
+    }
+
+    const matches = await query.pluck('email_address');
+
+    return [...new Set(matches.map((email: string) => String(email).toLowerCase()))];
   }
 }
 

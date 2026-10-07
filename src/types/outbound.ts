@@ -38,6 +38,13 @@ export interface OutboundSendPayload {
   ipAddress?: string;
   sendingAccountId?: string;
   emailSendId?: string;
+  /** Workspace that owns the send. Suppression checks and campaign caps use it. */
+  workspaceId?: string;
+  /**
+   * `transactional` (default) or `campaign`. `bulk` / `newsletter` normalize to campaign.
+   * Campaign mail uses the bulk DKIM selector, return-path domain, and send caps.
+   */
+  messageType?: 'transactional' | 'campaign' | 'bulk' | 'newsletter';
 }
 
 export interface OutboundSendResult {
