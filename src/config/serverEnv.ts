@@ -30,4 +30,5 @@ export const serverEnv = {
     (port) => port !== smtpOutboundPort,
   ),
   internalRelayPort: parseInt(process.env.INTERNAL_RELAY_PORT || '3001', 10),
+  smtpPorts: parsePortList(process.env.SMTP_SANDBOX_PORTS, []),
 };
