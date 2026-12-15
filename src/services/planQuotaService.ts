@@ -127,7 +127,10 @@ class PlanQuotaService {
     const subscription = await this.activeSubscription(workspaceId);
 
     if (subscription?.monthly_volume) {
-      return Number(subscription.monthly_volume);
+      // Extra emails bought for this period stack on the plan volume (same as
+      // WorkspacePlanService::emailQuota). The column may not exist before the
+      // Laravel migration runs, hence the fallback.
+      return Number(subscription.monthly_volume) + Number(subscription.extra_emails ?? 0);
     }
 
     const plan = await this.planForWorkspace(workspaceId);
