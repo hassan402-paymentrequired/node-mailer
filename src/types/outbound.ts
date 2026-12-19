@@ -4,6 +4,8 @@ export interface SendingAccountAuth {
   id: string;
   userId: number;
   username: string;
+  /** Missing only until the smtp_credentials migration has run. */
+  workspaceId?: string;
 }
 
 export interface OutboundAttachment {

@@ -147,9 +147,14 @@ class OutboundSendService {
       ? await db('email_sends').where({ id: emailSendId }).first()
       : null;
 
+    const workspaceId =
+      (existingSend?.workspace_id as string | undefined) ||
+      payload.workspaceId ||
+      (await planQuotaService.resolveWorkspaceId(payload.userId));
+
     if (!existingSend) {
       if (!(await domainValidationService.isFromAddressAllowed(
-        payload.userId,
+        workspaceId,
         fromAddress,
         payload.ipAddress,
         payload.sendingAccountId,
@@ -170,10 +175,6 @@ class OutboundSendService {
       throw new Error('Email send already processed');
     }
 
-    const workspaceId =
-      (existingSend?.workspace_id as string | undefined) ||
-      payload.workspaceId ||
-      (await planQuotaService.resolveWorkspaceId(payload.userId));
     const messageType = normalizeMessageType(payload.messageType ?? existingSend?.message_type);
     const profile = resolveSendingProfile(messageType);
 
@@ -207,7 +208,7 @@ class OutboundSendService {
     const returnPath = existingSend?.return_path || `bounce+${emailSendId}@${profile.bounceDomain}`;
     const verifiedDomainId =
       existingSend?.verified_domain_id ??
-      (await domainValidationService.findVerifiedDomainId(payload.userId, fromAddress));
+      (await domainValidationService.findVerifiedDomainId(workspaceId, fromAddress));
 
     const isSmtpPath = payload.source === 'smtp';
     const rawHtml = payload.html?.trim() ? payload.html : undefined;
@@ -265,7 +266,7 @@ class OutboundSendService {
       .map((row) => row.address);
 
     const outcomes = await this.deliver({
-      userId: payload.userId,
+      workspaceId,
       fromAddress,
       fromName: payload.fromName,
       to,
@@ -432,6 +433,7 @@ class OutboundSendService {
     ipAddress?: string,
     sendingAccountId?: string,
     envelopeRecipients: string[] = [],
+    workspaceId?: string,
   ): Promise<OutboundSendResult> {
     const to = extractEmailAddresses(parsed.to);
     const cc = extractEmailAddresses(parsed.cc);
@@ -465,11 +467,12 @@ class OutboundSendService {
       source: 'smtp',
       ipAddress,
       sendingAccountId,
+      workspaceId,
     });
   }
 
   private async deliver(options: {
-    userId: number;
+    workspaceId: string | null;
     fromAddress: string;
     fromName?: string;
     to: string[];
@@ -488,7 +491,7 @@ class OutboundSendService {
     profile: SendingProfile;
   }): Promise<RecipientOutcome[]> {
     const dkimDomain = await domainValidationService.resolveDkimSigningDomain(
-      options.userId,
+      options.workspaceId,
       options.fromAddress,
     );
     const dkim = dkimOptionsFor(dkimDomain, options.profile);

@@ -86,7 +86,7 @@ class PlanQuotaService {
   }
 
   /** Workspace::hasMember(): the owner, or an accepted member. */
-  private async canAccessWorkspace(userId: number, workspaceId: string): Promise<boolean> {
+  async canAccessWorkspace(userId: number, workspaceId: string): Promise<boolean> {
     const workspace = await db('workspaces').where({ id: workspaceId }).first('owner_id');
 
     if (!workspace) {
@@ -243,8 +243,8 @@ class PlanQuotaService {
     }
   }
 
-  async hasQuotaRemaining(userId: number): Promise<boolean> {
-    const workspaceId = await this.resolveWorkspaceId(userId);
+  async hasQuotaRemaining(userId: number, loginWorkspaceId?: string): Promise<boolean> {
+    const workspaceId = loginWorkspaceId ?? (await this.resolveWorkspaceId(userId));
 
     if (!workspaceId) {
       return false;

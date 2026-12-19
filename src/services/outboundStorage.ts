@@ -1,4 +1,6 @@
 import db from '../config/database';
+import type { SendingAccountAuth } from '../types/outbound';
+import { isUnknownTable } from '../utils/mysqlErrors';
 import { ulid } from 'ulid';
 import type { SmtpLogEntry } from '../types/outbound';
 
@@ -122,24 +124,52 @@ class SendingAccountStorage {
     return Boolean(await db('sending_accounts').where({ id, is_active: true }).first('id'));
   }
 
-  async authenticate(username?: string, password?: string) {
+  /** Checks a live SMTP login and returns the workspace its mail belongs to. */
+  async authenticate(username?: string, password?: string): Promise<SendingAccountAuth | null> {
     if (!username || !password) {
       return null;
+    }
+
+    try {
+      const credential = await db('smtp_credentials')
+        .join('workspaces', 'workspaces.id', 'smtp_credentials.workspace_id')
+        // Live sending for a workspace runs on its owner's account.
+        .join('sending_accounts', 'sending_accounts.user_id', 'workspaces.owner_id')
+        .where({
+          'smtp_credentials.username': username,
+          'smtp_credentials.password': password,
+          'sending_accounts.is_active': true,
+        })
+        .first(
+          'sending_accounts.id as id',
+          'sending_accounts.user_id as user_id',
+          'smtp_credentials.username as username',
+          'smtp_credentials.workspace_id as workspace_id',
+        );
+
+      return credential
+        ? {
+            id: credential.id,
+            userId: credential.user_id,
+            username: credential.username,
+            workspaceId: credential.workspace_id,
+          }
+        : null;
+    } catch (error) {
+      // This server is deployed before the Laravel migration that adds the table.
+      // Only then: once it exists, the old columns must not let a login in.
+      if (!isUnknownTable(error, 'smtp_credentials')) {
+        throw error;
+      }
     }
 
     const account = await db('sending_accounts')
       .where({ username, password, is_active: true })
       .first('id', 'user_id', 'username');
 
-    if (!account) {
-      return null;
-    }
-
-    return {
-      id: account.id as string,
-      userId: account.user_id as number,
-      username: account.username as string,
-    };
+    return account
+      ? { id: account.id, userId: account.user_id, username: account.username }
+      : null;
   }
 }
 

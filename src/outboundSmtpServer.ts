@@ -21,6 +21,8 @@ declare module 'smtp-server' {
   interface SMTPServerSession {
     sendingUserId?: number;
     sendingAccountId?: string;
+    /** Workspace the SMTP login belongs to. Mail, quota and suppressions use it. */
+    sendingWorkspaceId?: string;
     outboundFromAddress?: string;
     outboundRecipients?: string[];
   }
@@ -58,7 +60,7 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
         if (!account) {
           const authError = isSandboxUsername(auth.username)
             ? sandboxCredentialsOnLivePortMessage()
-            : 'Invalid username or password for live SMTP (port 2525). Use live_* credentials from Dashboard → SMTP → Live tab.';
+            : 'Invalid username or password for live SMTP (port 2525). Use the username and password from Dashboard → SMTP → Live tab.';
 
           await smtpLogService.write({
             status: 'failed',
@@ -70,8 +72,16 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           return callback(new Error(authError));
         }
 
+        if (
+          account.workspaceId
+          && !(await planQuotaService.canAccessWorkspace(account.userId, account.workspaceId))
+        ) {
+          return callback(new Error('You no longer have access to the workspace for these SMTP credentials'));
+        }
+
         session.sendingUserId = account.userId;
         session.sendingAccountId = account.id;
+        session.sendingWorkspaceId = account.workspaceId;
 
         return callback(null, { user: { userId: account.userId } });
       } catch {
@@ -92,8 +102,15 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           return callback(smtpError('Live sending is switched off for this account', 535));
         }
 
+        if (
+          session.sendingWorkspaceId
+          && !(await planQuotaService.canAccessWorkspace(session.sendingUserId, session.sendingWorkspaceId))
+        ) {
+          return callback(smtpError('You no longer have access to the workspace for these SMTP credentials', 535));
+        }
+
         if (!(await domainValidationService.isFromAddressAllowed(
-          session.sendingUserId,
+          session.sendingWorkspaceId ?? (await planQuotaService.resolveWorkspaceId(session.sendingUserId)),
           fromAddress,
           session.remoteAddress,
           session.sendingAccountId,
@@ -109,7 +126,7 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           return callback(new Error('Sender domain is not verified. Verify your domain or whitelist your server IP.'));
         }
 
-        if (!(await planQuotaService.hasQuotaRemaining(session.sendingUserId))) {
+        if (!(await planQuotaService.hasQuotaRemaining(session.sendingUserId, session.sendingWorkspaceId))) {
           await smtpLogService.write({
             userId: session.sendingUserId,
             status: 'failed',
@@ -142,6 +159,7 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
         const suppressed = await domainValidationService.findSuppressedRecipients(
           session.sendingUserId,
           [recipient],
+          session.sendingWorkspaceId,
         );
 
         if (suppressed.length > 0) {
@@ -185,6 +203,7 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
           session.remoteAddress,
           session.sendingAccountId,
           envelopeRecipients,
+          session.sendingWorkspaceId,
         );
 
         return callback();

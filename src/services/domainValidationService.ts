@@ -13,8 +13,9 @@ class DomainValidationService {
     return domain === MAILVOIDR_DOMAIN || domain.endsWith(`.${MAILVOIDR_DOMAIN}`);
   }
 
+  /** Only the sending workspace's own domains and whitelisted IPs count. */
   async isFromAddressAllowed(
-    userId: number,
+    workspaceId: string | null,
     fromAddress: string,
     clientIp?: string | null,
     sendingAccountId?: string | null,
@@ -23,89 +24,37 @@ class DomainValidationService {
       return true;
     }
 
-    if (await this.hasVerifiedDomain(userId, fromAddress)) {
+    if (await this.findVerifiedDomainId(workspaceId, fromAddress)) {
       return true;
     }
 
-    if (sendingAccountId && clientIp) {
-      return ipWhitelistService.isWhitelisted(sendingAccountId, clientIp);
+    if (workspaceId && sendingAccountId && clientIp) {
+      return ipWhitelistService.isWhitelisted(sendingAccountId, workspaceId, clientIp);
     }
 
     return false;
   }
 
-  private async hasVerifiedDomain(userId: number, fromAddress: string): Promise<boolean> {
+  async findVerifiedDomainId(workspaceId: string | null, fromAddress: string): Promise<string | null> {
     const domain = extractDomainFromAddress(fromAddress);
 
-    if (!domain) {
-      return false;
-    }
-
-    const ownedWorkspaceIds = await db('workspaces')
-      .where('owner_id', userId)
-      .pluck('id');
-
-    const memberWorkspaceIds = await db('workspace_user')
-      .where('user_id', userId)
-      .where('status', 'accepted')
-      .pluck('workspace_id');
-
-    const workspaceIds = [...new Set([...ownedWorkspaceIds, ...memberWorkspaceIds])];
-
-    const verified = await db('verified_domains')
-      .where('domain', domain)
-      .where('status', 'verified')
-      .where((query) => {
-        query.where('user_id', userId);
-
-        if (workspaceIds.length > 0) {
-          query.orWhereIn('workspace_id', workspaceIds);
-        }
-      })
-      .first('id');
-
-    return Boolean(verified);
-  }
-
-  async findVerifiedDomainId(userId: number, fromAddress: string): Promise<string | null> {
-    if (this.isMailvoidrSubdomain(fromAddress)) {
+    if (!workspaceId || !domain || this.isMailvoidrSubdomain(fromAddress)) {
       return null;
     }
 
-    const domain = extractDomainFromAddress(fromAddress);
-
-    const ownedWorkspaceIds = await db('workspaces')
-      .where('owner_id', userId)
-      .pluck('id');
-
-    const memberWorkspaceIds = await db('workspace_user')
-      .where('user_id', userId)
-      .where('status', 'accepted')
-      .pluck('workspace_id');
-
-    const workspaceIds = [...new Set([...ownedWorkspaceIds, ...memberWorkspaceIds])];
-
     const record = await db('verified_domains')
-      .where('domain', domain)
-      .where('status', 'verified')
-      .where((query) => {
-        query.where('user_id', userId);
-
-        if (workspaceIds.length > 0) {
-          query.orWhereIn('workspace_id', workspaceIds);
-        }
-      })
+      .where({ workspace_id: workspaceId, domain, status: 'verified' })
       .first('id');
 
     return record?.id ?? null;
   }
 
-  async resolveDkimSigningDomain(userId: number, fromAddress: string): Promise<string> {
+  async resolveDkimSigningDomain(workspaceId: string | null, fromAddress: string): Promise<string> {
     if (this.isMailvoidrSubdomain(fromAddress)) {
       return MAILVOIDR_DOMAIN;
     }
 
-    const verified = await this.findVerifiedDomainId(userId, fromAddress);
+    const verified = await this.findVerifiedDomainId(workspaceId, fromAddress);
 
     if (verified) {
       return extractDomainFromAddress(fromAddress);

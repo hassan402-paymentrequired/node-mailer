@@ -15,6 +15,10 @@ function query(rows: Row[]) {
     }
 
     if (typeof a === 'object') {
+      if (unknownWorkspaceColumn && 'workspace_id' in a) {
+        throw Object.assign(new Error("Unknown column 'workspace_id' in 'where clause'"), { code: 'ER_BAD_FIELD_ERROR' });
+      }
+
       return (row) => Object.entries(a).every(([key, value]) => row[key] === value);
     }
 
@@ -62,6 +66,9 @@ function query(rows: Row[]) {
 
         return clause.or ? result || clause.test(row) : result && clause.test(row);
       }, true),
+    first: async () => {
+      return rows.find(api.matches);
+    },
     pluck: async (column: string) => rows.filter(api.matches).map((row) => row[column]),
   };
 
@@ -114,5 +121,38 @@ describe('findSuppressedRecipients', () => {
     const suppressed = await domainValidationService.findSuppressedRecipients(1, recipients, 'ws');
 
     expect(suppressed.sort()).toEqual(['legacy-self@ex.com', 'mine@ex.com', 'other-workspace@ex.com']);
+  });
+});
+
+describe('isFromAddressAllowed', () => {
+  beforeEach(() => {
+    tables.verified_domains = [{ id: 'd', domain: 'acme.com', status: 'verified', workspace_id: 'company', user_id: 1 }];
+    tables.whitelisted_sending_ips = [{ id: 'i', sending_account_id: 'acc', workspace_id: 'company', ip_address: '203.0.113.10' }];
+  });
+
+  const allowed = (workspaceId: string, from: string, ip?: string) =>
+    domainValidationService.isFromAddressAllowed(workspaceId, from, ip, 'acc');
+
+  it('accepts a verified domain only in its own workspace', async () => {
+    expect(await allowed('company', 'a@acme.com')).toBe(true);
+    expect(await allowed('personal', 'a@acme.com')).toBe(false);
+  });
+
+  it('accepts a whitelisted IP only in its own workspace', async () => {
+    expect(await allowed('company', 'a@other.com', '203.0.113.10')).toBe(true);
+    expect(await allowed('personal', 'a@other.com', '203.0.113.10')).toBe(false);
+  });
+
+  it('still accepts whitelisted IPs before the workspace column is migrated', async () => {
+    tables.verified_domains = [];
+    unknownWorkspaceColumn = true;
+
+    const whitelist = (await import('./ipWhitelistService')).default;
+    expect(await whitelist.isWhitelisted('acc', 'personal', '203.0.113.10')).toBe(true);
+  });
+
+  it('signs with the platform domain when the workspace has not verified the domain', async () => {
+    expect(await domainValidationService.resolveDkimSigningDomain('company', 'a@acme.com')).toBe('acme.com');
+    expect(await domainValidationService.resolveDkimSigningDomain('personal', 'a@acme.com')).not.toBe('acme.com');
   });
 });
