@@ -30,5 +30,9 @@ export const serverEnv = {
     (port) => port !== smtpOutboundPort,
   ),
   internalRelayPort: parseInt(process.env.INTERNAL_RELAY_PORT || '3001', 10),
+  // Same value as Laravel's MAILVOIDR_EXPRESS_INTERNAL_SECRET.
+  internalRelaySecret: process.env.INTERNAL_RELAY_SECRET || '',
+  // Off: browsers without a valid live-update pass may still join by user ID (insecure, rollout only).
+  realtimeRequirePass: parseBoolEnv(process.env.REALTIME_REQUIRE_PASS),
   smtpPorts: parsePortList(process.env.SMTP_SANDBOX_PORTS, []),
 };
