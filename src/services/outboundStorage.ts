@@ -113,6 +113,15 @@ class SmtpLogService {
 }
 
 class SendingAccountStorage {
+  /** False once live sending was switched off, which suspending an account also does. */
+  async isActive(id: string | undefined): Promise<boolean> {
+    if (!id) {
+      return false;
+    }
+
+    return Boolean(await db('sending_accounts').where({ id, is_active: true }).first('id'));
+  }
+
   async authenticate(username?: string, password?: string) {
     if (!username || !password) {
       return null;

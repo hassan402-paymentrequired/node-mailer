@@ -87,6 +87,11 @@ export function createOutboundSmtpServerOptions(): SMTPServerOptions {
       }
 
       try {
+        // Sign-in is only checked once, so a connection left open must not outlive a suspension.
+        if (!(await sendingAccountStorage.isActive(session.sendingAccountId))) {
+          return callback(smtpError('Live sending is switched off for this account', 535));
+        }
+
         if (!(await domainValidationService.isFromAddressAllowed(
           session.sendingUserId,
           fromAddress,
