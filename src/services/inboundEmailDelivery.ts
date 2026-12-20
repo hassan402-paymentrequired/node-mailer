@@ -136,6 +136,8 @@ export async function resolveVirtualRecipient(
   const virtualEmail = await db('virtual_email_addresses')
     .where('email_address', recipientAddress)
     .where('is_active', true)
+    .whereNull('deleted_at')
+    .where((query) => query.whereNull('expires_at').orWhere('expires_at', '>', new Date()))
     .first();
 
   if (!virtualEmail) {
