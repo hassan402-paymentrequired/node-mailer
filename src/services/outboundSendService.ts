@@ -500,7 +500,7 @@ class OutboundSendService {
       logger.info('DKIM signing enabled for delivery', {
         from: options.fromAddress,
         dkimDomain,
-        selector: options.profile.selector,
+        selector: dkim.keySelector,
         messageType: options.profile.messageType,
       });
     } else {

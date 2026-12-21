@@ -272,6 +272,7 @@ beforeEach(() => {
   delete process.env.DKIM_PRIVATE_KEY_PATH;
   delete process.env.DKIM_BULK_SELECTOR;
   delete process.env.DKIM_BULK_PRIVATE_KEY_PATH;
+  delete process.env.MAILVOIDR_DOMAIN;
   delete process.env.BULK_BOUNCE_ADDRESS_DOMAIN;
   delete process.env.BOUNCE_ADDRESS_DOMAIN;
   delete process.env.MAILVOIDR_BULK_TRACKING_URL;
@@ -741,6 +742,8 @@ describe('outboundSendService relay headers, DKIM, and campaign caps', () => {
     process.env.DKIM_PRIVATE_KEY_PATH = writeDkimKey('transactional');
     process.env.DKIM_BULK_SELECTOR = 'bulk';
     process.env.DKIM_BULK_PRIVATE_KEY_PATH = writeDkimKey('bulk');
+    // The mocked signing domain is the platform's own here.
+    process.env.MAILVOIDR_DOMAIN = 'example.com';
     clearSendingProfileCache();
     existingSend = {
       id: '01SEND',
@@ -767,6 +770,38 @@ describe('outboundSendService relay headers, DKIM, and campaign caps', () => {
     expect(dkimParam(delivered[0].raw, 's')).toBe('bulk');
     const signed = dkimParam(delivered[0].raw, 'h').split(':');
     expect(signed).toEqual(expect.arrayContaining(['list-unsubscribe', 'list-unsubscribe-post', 'list-id']));
+  });
+
+  it('signs campaigns from a customer domain with the transactional selector it delegated', async () => {
+    process.env.DKIM_SELECTOR = 'mail';
+    process.env.DKIM_PRIVATE_KEY_PATH = writeDkimKey('transactional');
+    process.env.DKIM_BULK_SELECTOR = 'bulk';
+    process.env.DKIM_BULK_PRIVATE_KEY_PATH = writeDkimKey('bulk');
+    process.env.MAILVOIDR_DOMAIN = 'mailvoidr.test';
+    clearSendingProfileCache();
+    existingSend = {
+      id: '01SEND',
+      user_id: 1,
+      workspace_id: 'ws1',
+      status: 'queued',
+      message_id: '<relay@test>',
+      return_path: 'bounce+01SEND@bulk.mailvoidr.test',
+    };
+
+    await outboundSendService.send({
+      userId: 1,
+      emailSendId: '01SEND',
+      fromAddress: 'sender@example.com',
+      to: ['a@one.test'],
+      subject: 'Newsletter',
+      text: 'Hello',
+      source: 'api',
+      headers: listHeaders,
+      messageType: 'bulk',
+    });
+
+    expect(transportOptions[0].dkim).toMatchObject({ keySelector: 'mail', domainName: 'example.com' });
+    expect(dkimParam(delivered[0].raw, 's')).toBe('mail');
   });
 
   it('keeps the transactional selector and signs mail that has no list headers', async () => {

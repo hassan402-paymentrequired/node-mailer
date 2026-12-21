@@ -191,15 +191,31 @@ export function resolveSendingProfile(messageType: MailMessageType): SendingProf
   };
 }
 
+function platformDomain(): string {
+  return (envValue('MAILVOIDR_DOMAIN') || 'mailvoidr.com').toLowerCase();
+}
+
 export function dkimOptionsFor(domainName: string, profile: SendingProfile) {
-  if (!profile.privateKey) {
+  let selector = profile.selector;
+  let privateKey = profile.privateKey;
+
+  // Customer domains only delegate the transactional selector (a CNAME at
+  // mail._domainkey). Signing their campaigns with the bulk selector points
+  // receivers at bulk._domainkey.<their domain>, which doesn't exist, so DKIM
+  // and DMARC fail. Use the selector and key they did set up.
+  if (domainName.toLowerCase() !== platformDomain() && selector !== transactionalSelector()) {
+    selector = transactionalSelector();
+    privateKey = loadPrivateKey(envValue('DKIM_PRIVATE_KEY_PATH'));
+  }
+
+  if (!privateKey) {
     return undefined;
   }
 
   return {
     domainName,
-    keySelector: profile.selector,
-    privateKey: profile.privateKey,
+    keySelector: selector,
+    privateKey,
     headerFieldNames: DKIM_SIGNED_HEADER_FIELDS,
   };
 }
