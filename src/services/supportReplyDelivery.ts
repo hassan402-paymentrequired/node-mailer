@@ -52,6 +52,11 @@ export async function deliverSupportReply(session: SMTPServerSession, email: Par
     return;
   }
 
+  // Someone could send us an old, genuine email that was written to another person.
+  if (!`${email.to} ${email.cc ?? ''}`.toLowerCase().includes(session.supportReplyAddress!)) {
+    throw refuse(550, 'This email was not addressed to the ticket. Please use Reply, or answer in your Mailvoidr dashboard.');
+  }
+
   const sender = await checkSender(email.rawSource ?? Buffer.from(email.rawEmail), {
     ip: session.remoteAddress,
     helo: session.hostNameAppearsAs || '',

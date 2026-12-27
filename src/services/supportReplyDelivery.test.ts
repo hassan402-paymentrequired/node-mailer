@@ -38,6 +38,19 @@ describe('checkSender', () => {
     await expect(senderCheck.checkSender(changed, envelope, records)).resolves.toEqual({ result: 'unproven' });
   });
 
+  it('does not trust a signature that covers only part of the text', async () => {
+    const { dkimSign } = jest.requireActual('mailauth/lib/dkim/sign');
+    const plain = await write('ada@corp.test');
+    const { signatures } = await dkimSign(plain, {
+      canonicalization: 'relaxed/relaxed',
+      signatureData: [{ signingDomain: 'corp.test', selector: 's1', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }), maxBodyLength: 5 }],
+    });
+    const records = dns({ ...signedBy, '_dmarc.corp.test': 'v=DMARC1; p=reject' });
+    expect(signatures).toContain('l=5');
+    const raw = Buffer.concat([Buffer.from(signatures), plain]);
+    await expect(senderCheck.checkSender(raw, envelope, records)).resolves.toEqual({ result: 'unproven' });
+  });
+
   it('trusts an allowed server when the domain has no DMARC', async () => {
     const raw = await write('ada@corp.test');
     await expect(senderCheck.checkSender(raw, envelope, dns({ 'corp.test': 'v=spf1 ip4:203.0.113.9 -all' }))).resolves.toMatchObject({ result: 'genuine' });
@@ -56,7 +69,7 @@ describe('checkSender', () => {
 });
 
 describe('deliverSupportReply', () => {
-  const email = (extra: Partial<ParsedEmail> = {}) => ({ messageId: '<1@x>', rawEmail: '', textBody: 'Hi', attachments: [], rawHeaders: [], ...extra }) as unknown as ParsedEmail;
+  const email = (extra: Partial<ParsedEmail> = {}) => ({ messageId: '<1@x>', to: 'Support <Ticket-x@reply.test>', rawEmail: '', textBody: 'Hi', attachments: [], rawHeaders: [], ...extra }) as unknown as ParsedEmail;
   const session = (from = 'ada@corp.test') => ({ supportReplyAddress: 'ticket-x@reply.test', remoteAddress: '203.0.113.9', envelope: { mailFrom: from ? { address: from } : false } }) as unknown as SMTPServerSession;
   const check = jest.spyOn(senderCheck, 'checkSender');
 
@@ -68,6 +81,11 @@ describe('deliverSupportReply', () => {
   it('hands over a real answer', async () => {
     await deliverSupportReply(session(), email());
     expect(postSupportReply).toHaveBeenCalledWith(expect.objectContaining({ from: 'ada@corp.test', text: 'Hi', address: 'ticket-x@reply.test' }));
+  });
+
+  it('refuses an email that was written to someone else', async () => {
+    await expect(deliverSupportReply(session(), email({ to: 'eve@evil.test' }))).rejects.toMatchObject({ responseCode: 550 });
+    expect(check).not.toHaveBeenCalled();
   });
 
   it('ignores automatic emails without an error', async () => {

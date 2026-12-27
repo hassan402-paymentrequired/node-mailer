@@ -3,6 +3,8 @@ declare module 'mailauth' {
   interface CheckStatus {
     result: string;
     aligned?: string | false;
+    /** Bytes at the end that the signature does not cover. */
+    underSized?: number;
   }
 
   export function authenticate(
@@ -19,6 +21,6 @@ declare module 'mailauth' {
   ): Promise<{
     dkim: { headerFrom?: string[]; fromFields?: number; fromSyntax?: string; results?: { status: CheckStatus }[] };
     spf: { domain?: string; status: CheckStatus } | false;
-    dmarc: { status: CheckStatus } | false;
+    dmarc: { status: CheckStatus; alignment?: { spf?: { result?: string | false } } } | false;
   }>;
 }

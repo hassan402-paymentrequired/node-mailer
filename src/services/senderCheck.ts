@@ -34,12 +34,14 @@ export async function checkSender(raw: Buffer, envelope: Envelope, resolver?: Re
   const policy = dmarc ? dmarc.status.result : 'none';
   const signatures = (dkim.results ?? []).map(({ status }) => status);
 
-  const signed = signatures.some((status) => status.result === 'pass' && !!status.aligned);
+  // A signature over only part of the text would let anyone add words below it.
+  const signed = signatures.some((status) => status.result === 'pass' && !!status.aligned && !status.underSized);
   const spfDomain = spf ? (spf.domain ?? '').toLowerCase() : '';
-  const allowedServer = !!spf && spf.status.result === 'pass' && (spfDomain === domain || spfDomain.endsWith(`.${domain}`));
+  const sameDomain = spfDomain === domain || spfDomain.endsWith(`.${domain}`) || (dmarc && !!dmarc.alignment?.spf?.result);
+  const allowedServer = !!spf && spf.status.result === 'pass' && sameDomain;
 
-  // Small domains often have no DMARC record. Then one of the two checks for the same domain is enough.
-  if (policy === 'pass' || (policy === 'none' && (signed || allowedServer))) {
+  // Small domains often have no DMARC record. One of the two checks for the same domain is enough either way.
+  if (['pass', 'none'].includes(policy) && (signed || allowedServer)) {
     return { result: 'genuine', from };
   }
 
