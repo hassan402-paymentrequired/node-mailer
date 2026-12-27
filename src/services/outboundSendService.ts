@@ -14,6 +14,7 @@ import type {
   OutboundSendResult,
 } from '../types/outbound';
 import { extractEmailAddresses, normalizeFromAddress } from '../utils/emailAddresses';
+import MimeNode from 'nodemailer/lib/mime-node';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 import {
   DeliveryDeferredError,
@@ -80,25 +81,33 @@ function replyCode(response?: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+/** The way nodemailer writes an address in its results: x..y@a.com becomes "x..y"@a.com. */
+function envelopeAddress(address: string): string {
+  const [written] = new MimeNode('text/plain').setEnvelope({ to: [address] }).getEnvelope().to;
+
+  return (written || address).toLowerCase();
+}
+
 /**
  * Split one domain's result per recipient. A server can accept some RCPTs and
  * reject others (nodemailer's accepted / rejectedErrors); otherwise the whole
  * domain shares the connection's result.
  */
-function recipientOutcomes(
+export function recipientOutcomes(
   recipients: string[],
   // rejectedErrors is set by nodemailer's SMTP connection but missing from its types.
   info: (SMTPTransport.SentMessageInfo & { rejectedErrors?: any[] }) | null,
   error?: any,
 ): RecipientOutcome[] {
   const rejectedErrors: any[] = info?.rejectedErrors ?? error?.rejectedErrors ?? [];
-  const rejectedBy = new Map(rejectedErrors.map((rejection) => [String(rejection.recipient).toLowerCase(), rejection]));
-  const accepted = new Set((info?.accepted ?? []).map((address) => String(address).toLowerCase()));
+  const rejectedBy = new Map(rejectedErrors.map((rejection) => [envelopeAddress(String(rejection.recipient)), rejection]));
+  const accepted = new Set((info?.accepted ?? []).map((address) => envelopeAddress(String(address))));
 
   return recipients.map((address) => {
-    const rejection = rejectedBy.get(address) ?? (accepted.has(address) || !error ? null : error);
+    const written = envelopeAddress(address);
+    const rejection = rejectedBy.get(written) ?? error;
 
-    if (!rejection && (accepted.has(address) || info)) {
+    if (!rejection && accepted.has(written)) {
       return {
         address,
         status: 'delivered',
@@ -107,7 +116,8 @@ function recipientOutcomes(
       };
     }
 
-    const failure = rejection ?? error;
+    // In neither list: nodemailer left the address out, so nobody received it.
+    const failure = rejection ?? new Error('This address is not valid, so the email was not sent to it.');
 
     return {
       address,
