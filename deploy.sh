@@ -72,7 +72,9 @@ fi
 step "Restarting the SMTP server"
 if [ -n "$PROCESS" ] && pm2 describe "$PROCESS" >/dev/null 2>&1; then
     echo "Restarting PM2 process: $PROCESS"
-    if pm2 describe "$PROCESS" | grep -q 'dist/index\.js'; then
+    # Read it all first: with pipefail, grep -q stopping early would count as "not found".
+    DETAILS="$(pm2 describe "$PROCESS")"
+    if grep -q 'dist/index\.js' <<<"$DETAILS"; then
         warn "$PROCESS runs dist/index.js, which this build no longer creates. Run: pm2 delete $PROCESS && PM2_NAME=$PROCESS ./deploy.sh"
         false
     fi
