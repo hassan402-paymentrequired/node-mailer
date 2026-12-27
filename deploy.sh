@@ -53,7 +53,7 @@ npm ci --no-audit --no-fund --loglevel=error
 
 step "Building"
 npm run build
-[ -f dist/index.js ] || { echo "Build finished but dist/index.js is missing." >&2; false; }
+[ -f dist/server.js ] || { echo "Build finished but dist/server.js is missing." >&2; false; }
 
 step "Finding the PM2 process"
 PROCESS="${PM2_NAME:-}"
@@ -72,11 +72,15 @@ fi
 step "Restarting the SMTP server"
 if [ -n "$PROCESS" ] && pm2 describe "$PROCESS" >/dev/null 2>&1; then
     echo "Restarting PM2 process: $PROCESS"
+    if pm2 describe "$PROCESS" | grep -q 'dist/index\.js'; then
+        warn "$PROCESS runs dist/index.js, which this build no longer creates. Run: pm2 delete $PROCESS && PM2_NAME=$PROCESS ./deploy.sh"
+        false
+    fi
     pm2 restart "$PROCESS" --update-env
 else
     PROCESS="${PM2_NAME:-mailvoidr-smtp}"
     warn "No PM2 process found for $APP_DIR. Starting a new one called $PROCESS."
-    pm2 start dist/index.js --name "$PROCESS" --cwd "$APP_DIR"
+    pm2 start dist/server.js --name "$PROCESS" --cwd "$APP_DIR"
 fi
 pm2 save >/dev/null
 
