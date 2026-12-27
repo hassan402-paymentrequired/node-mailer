@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import type { SMTPServerSession } from 'smtp-server';
 import type { EmailAttachment, ParsedEmail } from '../types/email';
 import logger from '../utils/logger';
@@ -27,16 +28,31 @@ export function isAutomatic(email: ParsedEmail, envelopeFrom: string): boolean {
   );
 }
 
+/** The API refuses a name with nothing visible in it, and the whole reply with it. */
+const visibleName = (name: string) => (/[^\s\p{C}\p{Z}]/u.test(name) ? name.trim().slice(0, 200) : 'unnamed');
+
+/** The API spots a second delivery by this id. Without a Message-ID the parser makes up a new one each time. */
+function stableId(email: ParsedEmail): string {
+  if (email.messageId.startsWith('<')) return email.messageId;
+
+  const date = email.rawHeaders?.find(({ key }) => key.toLowerCase() === 'date')?.value ?? '';
+  const hash = createHash('sha256').update(JSON.stringify([date, email.textBody ?? '']));
+  email.attachments.forEach(({ content }) => hash.update(content));
+
+  return `<${hash.digest('hex')}@no-message-id>`;
+}
+
 export function pickImages(attachments: EmailAttachment[]): { images: EmailAttachment[]; skipped: string[] } {
   const images: EmailAttachment[] = [];
   const skipped: string[] = [];
 
-  for (const file of attachments) {
+  for (const attachment of attachments) {
+    const file = { ...attachment, filename: visibleName(attachment.filename) };
     const isImage = IMAGE_TYPES.includes(file.contentType.toLowerCase());
 
     if (isImage && file.cid && file.size < MIN_INLINE_BYTES) continue;
     if (isImage && file.size <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) images.push(file);
-    else if (skipped.length < 20) skipped.push(file.filename.slice(0, 200));
+    else if (skipped.length < 20) skipped.push(file.filename);
   }
 
   return { images, skipped };
@@ -61,6 +77,7 @@ export async function deliverSupportReply(session: SMTPServerSession, email: Par
     ip: session.remoteAddress,
     helo: session.hostNameAppearsAs || '',
     sender: envelopeFrom,
+    recipient: session.supportReplyAddress!,
   });
 
   if (sender.result === 'unknown') {
@@ -75,7 +92,7 @@ export async function deliverSupportReply(session: SMTPServerSession, email: Par
   const answer = await postSupportReply({
     address: session.supportReplyAddress!,
     from: sender.from,
-    messageId: email.messageId,
+    messageId: stableId(email),
     text: email.textBody ?? '',
     ...pickImages(email.attachments),
   });

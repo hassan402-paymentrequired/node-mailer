@@ -19,7 +19,7 @@ declare module 'mailauth' {
       resolver?: (name: string, type: string) => Promise<unknown>;
     },
   ): Promise<{
-    dkim: { headerFrom?: string[]; fromFields?: number; fromSyntax?: string; results?: { status: CheckStatus }[] };
+    dkim: { headerFrom?: string[]; fromFields?: number; fromSyntax?: string; results?: { status: CheckStatus; signingHeaders?: { headers: string[] } }[] };
     spf: { domain?: string; status: CheckStatus } | false;
     dmarc: { status: CheckStatus; alignment?: { spf?: { result?: string | false } } } | false;
   }>;
