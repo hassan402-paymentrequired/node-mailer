@@ -80,6 +80,7 @@ class EmailParser {
                 htmlBody: mail.html || undefined,
                 textBody: mail.text || undefined,
                 rawEmail,
+                rawSource: rawEmailBuffer,
                 size,
                 headers,
                 rawHeaders,

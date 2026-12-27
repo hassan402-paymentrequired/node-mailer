@@ -9,6 +9,8 @@ export interface ParsedEmail {
     htmlBody?: string;
     textBody?: string;
     rawEmail: string;
+    /** The exact bytes received. Signatures are checked against these. */
+    rawSource?: Buffer;
     size: number;
     headers: EmailHeader[];
     /** Unparsed header lines as sent by the client (folding preserved). */

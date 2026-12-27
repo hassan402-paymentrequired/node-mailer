@@ -1,0 +1,82 @@
+import type { SMTPServerSession } from 'smtp-server';
+import type { EmailAttachment, ParsedEmail } from '../types/email';
+import logger from '../utils/logger';
+import { postSupportReply } from './laravelInternalClient';
+import { checkSender } from './senderCheck';
+
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const MAX_IMAGES = 3;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Smaller pictures inside the text are icons from a signature. A cropped screenshot is bigger. */
+const MIN_INLINE_BYTES = 2 * 1024;
+
+/** 5xx: the sender gets our words back by email. 4xx: their mail server tries again later. */
+const refuse = (responseCode: number, message: string) => Object.assign(new Error(message), { responseCode });
+
+/** Out-of-office replies, newsletters and bounces. Answering those could go on forever. */
+export function isAutomatic(email: ParsedEmail, envelopeFrom: string): boolean {
+  const header = (name: string) => email.rawHeaders?.find(({ key }) => key.toLowerCase() === name)?.value.trim().toLowerCase();
+  const submitted = header('auto-submitted');
+
+  return (
+    envelopeFrom === '' ||
+    (submitted !== undefined && submitted !== 'no') ||
+    ['bulk', 'junk', 'list', 'auto_reply'].includes(header('precedence') ?? '') ||
+    header('x-autoreply') !== undefined ||
+    header('x-autorespond') !== undefined
+  );
+}
+
+export function pickImages(attachments: EmailAttachment[]): { images: EmailAttachment[]; skipped: string[] } {
+  const images: EmailAttachment[] = [];
+  const skipped: string[] = [];
+
+  for (const file of attachments) {
+    const isImage = IMAGE_TYPES.includes(file.contentType.toLowerCase());
+
+    if (isImage && file.cid && file.size < MIN_INLINE_BYTES) continue;
+    if (isImage && file.size <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) images.push(file);
+    else if (skipped.length < 20) skipped.push(file.filename.slice(0, 200));
+  }
+
+  return { images, skipped };
+}
+
+/** Hands an emailed answer to the API, which adds it to the ticket. */
+export async function deliverSupportReply(session: SMTPServerSession, email: ParsedEmail): Promise<void> {
+  const mailFrom = session.envelope.mailFrom;
+  const envelopeFrom = mailFrom ? mailFrom.address : '';
+
+  if (isAutomatic(email, envelopeFrom)) {
+    logger.info('Support reply ignored: automatic email', { messageId: email.messageId });
+    return;
+  }
+
+  const sender = await checkSender(email.rawSource ?? Buffer.from(email.rawEmail), {
+    ip: session.remoteAddress,
+    helo: session.hostNameAppearsAs || '',
+    sender: envelopeFrom,
+  });
+
+  if (sender.result === 'unknown') {
+    throw refuse(451, 'Could not check the sender right now. Please try again later.');
+  }
+
+  if (sender.result === 'unproven') {
+    logger.warn('Support reply refused: sender not proven', { messageId: email.messageId });
+    throw refuse(550, 'We could not confirm this email came from you. Please answer in your Mailvoidr dashboard.');
+  }
+
+  const answer = await postSupportReply({
+    address: session.supportReplyAddress!,
+    from: sender.from,
+    messageId: email.messageId,
+    text: email.textBody ?? '',
+    ...pickImages(email.attachments),
+  });
+
+  if (answer.status === 'refused') throw refuse(550, answer.message);
+  if (answer.status === 'unavailable') throw refuse(451, 'Support is not available right now. Please try again later.');
+
+  logger.info('✅ Support reply added', { messageId: email.messageId });
+}

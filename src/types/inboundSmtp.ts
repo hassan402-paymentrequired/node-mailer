@@ -6,6 +6,7 @@ declare module 'smtp-server' {
     isAnonymous?: boolean;
     isBounce?: boolean;
     bounceEmailSendId?: string;
+    supportReplyAddress?: string;
   }
 }
 

@@ -10,7 +10,9 @@ import {
   deliverVirtualEmail,
   resolveVirtualRecipient,
 } from './services/inboundEmailDelivery';
+import { deliverSupportReply } from './services/supportReplyDelivery';
 import { parseBounceRecipient } from './utils/bounceAddress';
+import { isSupportReplyAddress } from './utils/supportReplyAddress';
 import {
   isLiveUsername,
   liveCredentialsOnSandboxPortMessage,
@@ -67,7 +69,9 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
       }
     },
 
-    onMailFrom(address, _session, callback) {
+    onMailFrom(address, session, callback) {
+      // One connection can carry several emails.
+      session.supportReplyAddress = undefined;
       logger.debug('MAIL FROM', { address: address.address });
       callback();
     },
@@ -75,6 +79,16 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
     async onRcptTo(address, session, callback) {
       const recipientAddress = address.address.toLowerCase();
       logger.debug('RCPT TO', { address: recipientAddress });
+
+      // A support reply travels alone. The sending server delivers any other recipient right after.
+      if (session.supportReplyAddress || (isSupportReplyAddress(recipientAddress) && session.envelope.rcptTo.length > 0)) {
+        return callback(Object.assign(new Error('Too many recipients, send the rest separately'), { responseCode: 452 }));
+      }
+
+      if (isSupportReplyAddress(recipientAddress)) {
+        session.supportReplyAddress = recipientAddress;
+        return callback();
+      }
 
       try {
         const bounceRoute = parseBounceRecipient(recipientAddress);
@@ -121,6 +135,11 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
         });
 
         const parsedEmail = await emailParser.parseEmail(stream, { maxBytes: smtpLimits.maxMessageBytes });
+
+        if (session.supportReplyAddress) {
+          await deliverSupportReply(session, parsedEmail);
+          return callback();
+        }
 
         if (session.isBounce && session.bounceEmailSendId) {
           await deliverBounceEmail(session.bounceEmailSendId, parsedEmail);
