@@ -317,6 +317,18 @@ describe('outboundSendService.sendFromParsedEmail', () => {
     expect(mail.headers.get('return-path')).toBeDefined();
   });
 
+  it.each(['References', 'references'])('keeps the %s of a reply, so it stays in its conversation', async (name) => {
+    const ids = Array.from({ length: 6 }, (_, i) => `<message-${i}.abcdefghij@mail.example.com>`);
+    const reply = submission.replace(/^/, `${name}: ${ids.join('\r\n ')}\r\nIn-Reply-To: ${ids[5]}\r\n`);
+    const parsed = await emailParser.parseEmail(Readable.from(Buffer.from(reply)));
+
+    await outboundSendService.sendFromParsedEmail(1, parsed, '127.0.0.1', 'acct1', ['to@example.net']);
+    const mail = await simpleParser(delivered[0].raw);
+
+    expect(mail.references).toEqual(ids);
+    expect(mail.inReplyTo).toBe(ids[5]);
+  });
+
   it('delivers to envelope-only (Bcc) recipients without exposing them', async () => {
     const { envelope, mail } = await sendSubmission(['to@example.net', 'hidden@example.net']);
 

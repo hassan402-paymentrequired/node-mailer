@@ -51,7 +51,8 @@ const DELIVERY_BUDGET_MS = 90_000;
 
 /**
  * Forward client headers byte-for-byte (prepared) so folding and encoding survive.
- * Repeated headers fall back to a plain list, which nodemailer re-encodes.
+ * Repeated headers fall back to a plain list, which nodemailer re-encodes. So does
+ * References: nodemailer can't read a prepared one and sends "<[object> <Object]>".
  */
 function toNodemailerHeaders(
   headers: OutboundHeader[] | undefined,
@@ -65,7 +66,7 @@ function toNodemailerHeaders(
   return Object.fromEntries(
     [...grouped].map(([key, values]) => [
       key,
-      values.length === 1
+      values.length === 1 && key.toLowerCase() !== 'references'
         ? { prepared: true, value: values[0] }
         : values.map((value) => value.replace(/\r?\n[ \t]+/g, ' ')),
     ]),
