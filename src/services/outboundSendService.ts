@@ -1,5 +1,5 @@
 import dns from 'dns/promises';
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions } from 'nodemailer';
 import db from '../config/database';
 import domainValidationService from './domainValidationService';
 import { applyEmailTracking, trackingBaseUrlForProfile } from './emailTrackingService';
@@ -575,7 +575,7 @@ class OutboundSendService {
     recipientDomain: string,
     dkim: ReturnType<typeof dkimOptionsFor>,
     deadline: number,
-    mail: nodemailer.SendMailOptions,
+    mail: SendMailOptions,
   ): Promise<SMTPTransport.SentMessageInfo> {
     let hosts = await this.resolveMxHosts(recipientDomain);
     const strictTls = await this.applyMtaSts(recipientDomain, hosts);
