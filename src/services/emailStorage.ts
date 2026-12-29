@@ -198,8 +198,8 @@ class EmailStorage {
      */
     private async storeAttachments(trx: any, emailId: string, attachments: any[]): Promise<void> {
         for (const attachment of attachments) {
-            // Generate unique filename
-            const uniqueFilename = `${uuidv4()}_${attachment.filename}`;
+            // The sender chose attachment.filename, so it must never be part of the path.
+            const uniqueFilename = uuidv4();
             const storagePath = path.resolve(this.attachmentsPath, uniqueFilename); // Use absolute path
 
             // Ensure directory exists

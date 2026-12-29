@@ -70,8 +70,13 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
     },
 
     onMailFrom(address, session, callback) {
-      // One connection can carry several emails.
+      // One connection can carry several emails. Only the signed-in inbox stays the same.
       session.supportReplyAddress = undefined;
+      session.isBounce = undefined;
+      session.bounceEmailSendId = undefined;
+      session.virtualEmailId = undefined;
+      session.isVirtualEmail = undefined;
+      session.isAnonymous = undefined;
       logger.debug('MAIL FROM', { address: address.address });
       callback();
     },
