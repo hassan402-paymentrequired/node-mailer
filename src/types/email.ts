@@ -1,6 +1,8 @@
 export interface ParsedEmail {
     messageId: string;
     from: string;
+    /** The sender's display name, such as "Mailvoidr". */
+    fromName?: string;
     to: string;
     cc?: string;
     bcc?: string;

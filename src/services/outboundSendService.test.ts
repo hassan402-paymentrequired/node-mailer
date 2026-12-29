@@ -307,6 +307,21 @@ describe('outboundSendService.sendFromParsedEmail', () => {
     expect(mail.html).not.toContain('data:image');
   });
 
+  it.each([
+    ['"Mailvoidr" <sender@example.com>', 'Mailvoidr'],
+    ['"Acme, Inc" <sender@example.com>', 'Acme, Inc'],
+    ['=?UTF-8?B?Wm/DqQ==?= <sender@example.com>', 'Zoé'],
+    ['sender@example.com', ''],
+  ])('keeps the sender name of %s', async (from, name) => {
+    const named = submission.replace(/^From:.*$/m, `From: ${from}`);
+    const parsed = await emailParser.parseEmail(Readable.from(Buffer.from(named)));
+
+    await outboundSendService.sendFromParsedEmail(1, parsed, '127.0.0.1', 'acct1', ['to@example.net']);
+    const mail = await simpleParser(delivered[0].raw);
+
+    expect(mail.from?.value).toEqual([{ address: 'sender@example.com', name }]);
+  });
+
   it('forwards custom headers but not trace headers', async () => {
     const { mail } = await sendSubmission(['to@example.net']);
 

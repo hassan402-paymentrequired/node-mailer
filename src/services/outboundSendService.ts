@@ -246,6 +246,7 @@ class OutboundSendService {
         workspace_id: workspaceId,
         verified_domain_id: verifiedDomainId,
         from_address: fromAddress,
+        from_name: payload.fromName?.slice(0, 255) ?? null,
         to_addresses: JSON.stringify(to),
         cc: cc.length ? JSON.stringify(cc) : null,
         bcc: bcc.length ? JSON.stringify(bcc) : null,
@@ -439,7 +440,7 @@ class OutboundSendService {
     userId: number,
     parsed: Pick<
       ParsedEmail,
-      'from' | 'to' | 'cc' | 'bcc' | 'replyTo' | 'subject' | 'htmlBody' | 'textBody' | 'messageId' | 'rawHeaders' | 'attachments'
+      'from' | 'fromName' | 'to' | 'cc' | 'bcc' | 'replyTo' | 'subject' | 'htmlBody' | 'textBody' | 'messageId' | 'rawHeaders' | 'attachments'
     >,
     ipAddress?: string,
     sendingAccountId?: string,
@@ -459,6 +460,7 @@ class OutboundSendService {
     return this.send({
       userId,
       fromAddress: parsed.from,
+      fromName: parsed.fromName,
       to,
       cc,
       bcc: [...new Set([...bcc, ...envelopeOnly])],

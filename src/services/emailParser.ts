@@ -72,6 +72,7 @@ class EmailParser {
             const parsedEmail: ParsedEmail = {
                 messageId: mail.messageId || uuidv4(),
                 from,
+                fromName: mail.from?.value[0]?.name?.trim() || undefined,
                 to,
                 cc,
                 bcc,
