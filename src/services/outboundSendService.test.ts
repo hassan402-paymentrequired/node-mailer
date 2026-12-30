@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { simpleParser } from 'mailparser';
+import request from 'supertest';
 
 // email_sends row returned for relayed sends, and every update written to it.
 let existingSend: Record<string, unknown> | undefined;
@@ -992,4 +993,43 @@ describe('outboundSendService relay headers, DKIM, and campaign caps', () => {
     expect(deferred.message).toContain('workspace');
     await expect(sendOne('01TRANS', 'transactional')).resolves.toMatchObject({ emailSendId: '01TRANS' });
   });
+});
+
+it('delivers the files of an API email all the way from the relay request', async () => {
+  process.env.INTERNAL_RELAY_SECRET ||= 'test-relay-secret';
+  const { createInternalRelayApp } = await import('../internalRelayServer');
+  existingSend = {
+    id: '01FILES',
+    user_id: 1,
+    workspace_id: 'ws1',
+    status: 'queued',
+    message_id: '<files@test>',
+    return_path: 'bounce+01FILES@test',
+  };
+
+  const response = await request(createInternalRelayApp())
+    .post('/relay')
+    .set('Authorization', `Bearer ${process.env.INTERNAL_RELAY_SECRET}`)
+    .send({
+      user_id: 1,
+      email_send_id: '01FILES',
+      from: 'sender@acme.io',
+      to: ['a@one.test'],
+      subject: 'Invoice',
+      html: '<img src="cid:green">',
+      attachments: [
+        { filename: 'invoice.pdf', content_type: null, content_id: null, content: Buffer.from('%PDF-fake').toString('base64') },
+        { filename: 'green.png', content_type: null, content_id: 'green', content: Buffer.from('fake-png').toString('base64') },
+      ],
+    });
+
+  expect(response.status).toBe(200);
+  const mail = await simpleParser(delivered[0].raw, { keepCidLinks: true });
+  expect(mail.html).toContain('cid:green');
+  expect(mail.attachments.map((file) => [file.filename, file.contentType, file.cid, file.content.toString()])).toEqual(
+    expect.arrayContaining([
+      ['invoice.pdf', 'application/pdf', undefined, '%PDF-fake'],
+      ['green.png', 'image/png', 'green', 'fake-png'],
+    ]),
+  );
 });
