@@ -87,6 +87,42 @@ describe('internal relay /relay', () => {
     expect(send.mock.calls[0][0].headers).toEqual([]);
     expect(send.mock.calls[0][0].workspaceId).toBeUndefined();
   });
+
+  it('passes attachments on, with inline images by content id', async () => {
+    const pdf = Buffer.from([0x25, 0x50, 0x00, 0xff]);
+    const res = await post({
+      attachments: [
+        { filename: 'invoice.pdf', content: pdf.toString('base64'), content_type: 'application/pdf', content_id: null },
+        { filename: 'logo.png', content: pdf.toString('base64'), content_type: null, content_id: 'logo' },
+      ],
+    });
+
+    expect(res.status).toBe(200);
+    expect(send.mock.calls[0][0].attachments).toEqual([
+      { filename: 'invoice.pdf', content: pdf, contentType: 'application/pdf', contentDisposition: 'attachment' },
+      { filename: 'logo.png', content: pdf, cid: 'logo', contentDisposition: 'inline' },
+    ]);
+  });
+
+  it('takes attachments larger than 10 MB', async () => {
+    const res = await post({ attachments: [{ filename: 'a.bin', content: Buffer.alloc(12_000_000).toString('base64') }] });
+
+    expect(res.status).toBe(200);
+    expect(send.mock.calls[0][0].attachments[0].content).toHaveLength(12_000_000);
+  });
+
+  it('never sends an email without an attachment it could not read', async () => {
+    const res = await post({ attachments: [{ filename: 'invoice.pdf' }] });
+
+    expect(res.status).toBe(422);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing from a caller without the secret', async () => {
+    const res = await request(createInternalRelayApp()).post('/relay').set('Content-Type', 'application/json').send('{broken');
+
+    expect(res.status).toBe(401);
+  });
 });
 
 describe('internal relay deferrals', () => {

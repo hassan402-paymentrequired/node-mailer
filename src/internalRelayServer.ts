@@ -5,6 +5,7 @@ import outboundSendService from './services/outboundSendService';
 import type { RecipientOutcome } from './services/recipientStore';
 import { DeliveryDeferredError, DeliveryFailedError } from './utils/deliveryErrors';
 import { normalizeMessageType } from './utils/messageType';
+import { attachmentsFromRelayBody } from './utils/relayAttachments';
 import { headersFromRelayBody } from './utils/relayHeaders';
 import logger from './utils/logger';
 
@@ -62,13 +63,12 @@ function serializeRecipients(recipients: RecipientOutcome[]) {
 export function createInternalRelayApp() {
   const app = express();
 
-  app.use(express.json({ limit: '10mb' }));
-
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', service: 'mailvoidr-internal-relay' });
   });
 
-  app.post('/relay', authenticateInternal, async (req, res) => {
+  // The secret is checked before the body is read, so only Laravel can send large ones (attachments).
+  app.post('/relay', authenticateInternal, express.json({ limit: '60mb' }), async (req, res) => {
     const startedAt = Date.now();
 
     try {
@@ -88,6 +88,7 @@ export function createInternalRelayApp() {
         reply_to,
       } = body;
       const headers = headersFromRelayBody(body);
+      const attachments = attachmentsFromRelayBody(body);
       const workspaceId = optionalRelayId(body.workspace_id);
       // Absent message_type stays unset so a value already stored on email_sends is kept.
       const messageType = body.message_type == null ? undefined : normalizeMessageType(body.message_type);
@@ -102,6 +103,7 @@ export function createInternalRelayApp() {
         hasHtml: Boolean(html),
         hasText: Boolean(text),
         headerNames: headers.map((header) => header.key),
+        attachments: attachments.length,
       });
 
       if (!user_id || !from || !to || !Array.isArray(to) || to.length === 0) {
@@ -130,6 +132,7 @@ export function createInternalRelayApp() {
         text,
         replyTo: reply_to || undefined,
         messageId: message_id,
+        attachments,
         headers,
         workspaceId,
         messageType,

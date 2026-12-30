@@ -265,6 +265,10 @@ class OutboundSendService {
         updated_at: new Date(),
       });
 
+      if (payload.attachments?.length) {
+        await this.noteAttachments(emailSendId, payload.attachments);
+      }
+
       if (isSmtpPath) {
         await recordEmailSendEvent(emailSendId, 'queued', { source: payload.source });
       }
@@ -415,6 +419,27 @@ class OutboundSendService {
     }
 
     throw new DeliveryFailedError(deliveryError ?? 'Delivery failed', outcomes);
+  }
+
+  /**
+   * Files of SMTP submissions aren't stored. Noting that there were some stops the
+   * dashboard from sending the email again without them.
+   */
+  private async noteAttachments(emailSendId: string, attachments: OutboundAttachment[]): Promise<void> {
+    const noted = attachments.map(({ filename, contentType, content, cid }) => ({
+      filename,
+      content_type: contentType ?? null,
+      content_id: cid ?? null,
+      size: content.length,
+      path: null,
+    }));
+
+    try {
+      await db('email_sends').where({ id: emailSendId }).update({ attachments: JSON.stringify(noted) });
+    } catch (error: any) {
+      // The column is missing until Laravel's migration has run. The email must still go out.
+      logger.warn('[mail.send] Could not note the attachments', { emailSendId, error: error.message });
+    }
   }
 
   /** Relayed sends get their events from SendEmailJob; SMTP submissions report here. */

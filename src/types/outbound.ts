@@ -10,7 +10,7 @@ export interface SendingAccountAuth {
 
 export interface OutboundAttachment {
   filename: string;
-  contentType: string;
+  contentType?: string;
   content: Buffer;
   cid?: string;
   contentDisposition?: 'attachment' | 'inline';
