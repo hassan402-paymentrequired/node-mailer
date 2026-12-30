@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import type { SMTPServerSession } from 'smtp-server';
 import type { EmailAttachment, ParsedEmail } from '../types/email';
 import logger from '../utils/logger';
+import { plainText } from '../utils/plainText';
 import { postSupportReply } from './laravelInternalClient';
 import { checkSender } from './senderCheck';
 
@@ -12,7 +13,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MIN_INLINE_BYTES = 2 * 1024;
 
 /** 5xx: the sender gets our words back by email. 4xx: their mail server tries again later. */
-const refuse = (responseCode: number, message: string) => Object.assign(new Error(message), { responseCode });
+export const refuse = (responseCode: number, message: string) => Object.assign(new Error(message), { responseCode });
 
 /** Out-of-office replies, newsletters and bounces. Answering those could go on forever. */
 export function isAutomatic(email: ParsedEmail, envelopeFrom: string): boolean {
@@ -29,10 +30,10 @@ export function isAutomatic(email: ParsedEmail, envelopeFrom: string): boolean {
 }
 
 /** The API refuses a name with nothing visible in it, and the whole reply with it. */
-const visibleName = (name: string) => (/[^\s\p{C}\p{Z}]/u.test(name) ? name.trim().slice(0, 200) : 'unnamed');
+export const visibleName = (name: string) => (/[^\s\p{C}\p{Z}]/u.test(name) ? name.trim().slice(0, 200) : 'unnamed');
 
 /** The API spots a second delivery by this id. Without a Message-ID the parser makes up a new one each time. */
-function stableId(email: ParsedEmail): string {
+export function stableId(email: ParsedEmail): string {
   if (email.messageId.startsWith('<')) return email.messageId;
 
   const date = email.rawHeaders?.find(({ key }) => key.toLowerCase() === 'date')?.value ?? '';
@@ -93,7 +94,7 @@ export async function deliverSupportReply(session: SMTPServerSession, email: Par
     address: session.supportReplyAddress!,
     from: sender.from,
     messageId: stableId(email),
-    text: email.textBody ?? '',
+    text: await plainText(email),
     ...pickImages(email.attachments),
   });
 

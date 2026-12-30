@@ -10,8 +10,10 @@ import {
   deliverVirtualEmail,
   resolveVirtualRecipient,
 } from './services/inboundEmailDelivery';
+import { deliverToSupportInbox } from './services/supportInboxDelivery';
 import { deliverSupportReply } from './services/supportReplyDelivery';
 import { parseBounceRecipient } from './utils/bounceAddress';
+import { isSupportInbox } from './utils/supportInbox';
 import { isSupportReplyAddress } from './utils/supportReplyAddress';
 import {
   isLiveUsername,
@@ -72,6 +74,7 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
     onMailFrom(address, session, callback) {
       // One connection can carry several emails. Only the signed-in inbox stays the same.
       session.supportReplyAddress = undefined;
+      session.supportInbox = undefined;
       session.isBounce = undefined;
       session.bounceEmailSendId = undefined;
       session.virtualEmailId = undefined;
@@ -85,13 +88,22 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
       const recipientAddress = address.address.toLowerCase();
       logger.debug('RCPT TO', { address: recipientAddress });
 
-      // A support reply travels alone. The sending server delivers any other recipient right after.
-      if (session.supportReplyAddress || (isSupportReplyAddress(recipientAddress) && session.envelope.rcptTo.length > 0)) {
+      // Someone signed in to a sandbox is testing. Their email is caught there, whoever it is for.
+      const forInbox = isSupportInbox(recipientAddress) && !session.inboxId;
+      const forSupport = forInbox || isSupportReplyAddress(recipientAddress);
+
+      // Mail for support travels alone. The sending server delivers any other recipient right after.
+      if (session.supportReplyAddress || session.supportInbox || (forSupport && session.envelope.rcptTo.length > 0)) {
         return callback(Object.assign(new Error('Too many recipients, send the rest separately'), { responseCode: 452 }));
       }
 
       if (isSupportReplyAddress(recipientAddress)) {
         session.supportReplyAddress = recipientAddress;
+        return callback();
+      }
+
+      if (forInbox) {
+        session.supportInbox = recipientAddress;
         return callback();
       }
 
@@ -143,6 +155,11 @@ export function createInboundSmtpServerOptions(io: SocketIOServer): SMTPServerOp
 
         if (session.supportReplyAddress) {
           await deliverSupportReply(session, parsedEmail);
+          return callback();
+        }
+
+        if (session.supportInbox) {
+          await deliverToSupportInbox(session, parsedEmail);
           return callback();
         }
 

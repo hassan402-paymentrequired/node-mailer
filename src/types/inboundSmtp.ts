@@ -7,6 +7,8 @@ declare module 'smtp-server' {
     isBounce?: boolean;
     bounceEmailSendId?: string;
     supportReplyAddress?: string;
+    /** Set when the email is for our own address, e.g. support@mailvoidr.com. */
+    supportInbox?: string;
   }
 }
 
